@@ -1,0 +1,26 @@
+@if (Diagnostics.Count == 0 && !HasErrors)
+{
+    <div class="diag-panel diag-ok">Нет ошибок</div>
+}
+else
+{
+    <div class="diag-panel">
+        <ul>
+            @foreach (var d in Diagnostics)
+            {
+                <li class="diag-@d.Severity.ToLowerInvariant()"
+                    @onclick="() => OnSelect.InvokeAsync(d)">
+                    <span class="diag-loc">@d.Line:@d.Column</span>
+                    <span class="diag-severity">@d.Severity</span>
+                    <span class="diag-msg">@d.Message</span>
+                </li>
+            }
+        </ul>
+    </div>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<Diagnostic> Diagnostics { get; set; } = Array.Empty<Diagnostic>();
+    [Parameter] public bool HasErrors { get; set; }
+    [Parameter] public EventCallback<Diagnostic> OnSelect { get; set; }
+}

@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TypedBSL Playground</title>
+    <base href="/" />
+    <link rel="stylesheet" href="css/app.css" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/editor/editor.main.css" />
+</head>
+<body>
+    <div id="app">
+        <div style="padding: 2rem; font-family: sans-serif;">Загрузка TypedBSL Playground...</div>
+    </div>
+
+    <div id="blazor-error-ui">
+        <span>Произошла ошибка.</span>
+        <a href="" class="reload">Перезагрузить</a>
+    </div>
+
+    <!-- Monaco AMD loader -->
+    <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
+    <script>
+        window.monacoLoaderPromise = new Promise((resolve, reject) => {
+            require.config({
+                paths: { vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs' }
+            });
+            require(['vs/editor/editor.main'], () => {
+                monaco.languages.register({ id: 'typedbsl' });
+                monaco.languages.setMonarchTokensProvider('typedbsl', {
+                    keywords: ['Если', 'Тогда', 'ИначеЕсли', 'Иначе', 'КонецЕсли',
+                        'Пока', 'Цикл', 'КонецЦикла', 'Для', 'Каждого', 'Из', 'По',
+                        'Попытка', 'Исключение', 'КонецПопытки', 'Возврат',
+                        'Продолжить', 'Прервать', 'Перейти', 'ВызватьИсключение',
+                        'Выполнить', 'Перем', 'Функция', 'КонецФункции', 'Процедура',
+                        'КонецПроцедуры', 'Экспорт', 'Новый', 'Асинх', 'Ждать',
+                        'Record', 'Alias', 'И', 'ИЛИ', 'НЕ', 'Истина', 'Ложь',
+                        'Неопределено', 'Null'],
+                    types: ['Число', 'Строка', 'Булево', 'Дата', 'Массив', 'Структура',
+                        'Соответствие', 'Запрос', 'РезультатЗапроса', 'ТаблицаЗначений',
+                        'ВыборкаИзРезультатаЗапроса', 'СтрокаТаблицыЗначений',
+                        'ВыборкаИзТаблицыЗначений'],
+                    tokenizer: {
+                        root: [
+                            [/#[а-яА-Яa-zA-Z]+/, 'keyword'],
+                            [/\/\/.*$/, 'comment'],
+                            [/"([^"\\]|\\.)*"/, 'string'],
+                            [/[0-9]+(\.[0-9]+)?/, 'number'],
+                            [/=>/, 'operator'],
+                            [/[a-zA-Zа-яА-Я_][a-zA-Zа-яА-Я0-9_]*/, {
+                                cases: {
+                                    '@keywords': 'keyword',
+                                    '@types': 'type',
+                                    '@default': 'identifier'
+                                }
+                            }]
+                        ]
+                    }
+                });
+                resolve();
+            }, reject);
+        });
+    </script>
+
+    <!-- typedbslMonaco interop: должен идти до blazor.webassembly.js,
+         иначе Blazor стартует раньше, чем определён window.typedbslMonaco -->
+    <script src="js/monaco-interop.js"></script>
+
+    <script src="_framework/blazor.webassembly.js"></script>
+</body>
+</html>

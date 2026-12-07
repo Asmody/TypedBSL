@@ -1,0 +1,24 @@
+﻿<select class="examples-dropdown"
+        @onchange="OnChange"
+        title="Выберите пример">
+    @foreach (var ex in SamplesCatalog.All)
+    {
+        <option value="@ex.Id"
+                selected="@(ex.Id == SelectedId)"
+                title="@ex.Description">
+            @ex.Title
+        </option>
+    }
+</select>
+
+@code {
+    [Parameter] public string SelectedId { get; set; } = SamplesCatalog.DefaultId;
+    [Parameter] public EventCallback<string> OnSelected { get; set; }
+
+    private async Task OnChange(ChangeEventArgs e)
+    {
+        var id = e.Value?.ToString();
+        if (string.IsNullOrEmpty(id)) return;
+        await OnSelected.InvokeAsync(id);
+    }
+}

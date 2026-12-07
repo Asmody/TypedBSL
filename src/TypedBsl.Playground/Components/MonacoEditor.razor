@@ -1,0 +1,72 @@
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div id="@_containerId" class="monaco-host"></div>
+
+@code {
+    [Parameter] public string Language { get; set; } = "plaintext";
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public string InitialValue { get; set; } = "";
+    [Parameter] public EventCallback<string> OnChanged { get; set; }
+
+    private readonly string _containerId = $"monaco-{Guid.NewGuid():N}";
+    private readonly TaskCompletionSource _ready =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private DotNetObjectReference<MonacoEditor>? _selfRef;
+    private bool _initialized;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _initialized) return;
+        _initialized = true;
+
+        await JS.InvokeVoidAsync("typedbslMonaco.createEditor", _containerId, new
+        {
+            value = InitialValue,
+            language = Language,
+            readOnly = ReadOnly
+        });
+
+        if (OnChanged.HasDelegate)
+        {
+            _selfRef = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("typedbslMonaco.onDidChangeContent", _containerId, _selfRef);
+        }
+
+        // Editor создан на JS-стороне. Разблокируем все ожидающие вызовы
+        // (SetValue/SetMarkers/Goto), которые могли прийти раньше.
+        _ready.TrySetResult();
+    }
+
+    [JSInvokable]
+    public async Task OnEditorChanged(string value)
+    {
+        if (OnChanged.HasDelegate)
+            await OnChanged.InvokeAsync(value);
+    }
+
+    public async Task SetValueAsync(string value)
+    {
+        await _ready.Task;
+        await JS.InvokeVoidAsync("typedbslMonaco.setValue", _containerId, value);
+    }
+
+    public async Task SetMarkersAsync(IReadOnlyList<Diagnostic> diagnostics)
+    {
+        await _ready.Task;
+        await JS.InvokeVoidAsync("typedbslMonaco.setMarkers", _containerId, diagnostics);
+    }
+
+    public async Task GotoAsync(int line, int column)
+    {
+        await _ready.Task;
+        await JS.InvokeVoidAsync("typedbslMonaco.gotoPosition", _containerId, line, column);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_initialized)
+            await JS.InvokeVoidAsync("typedbslMonaco.dispose", _containerId);
+        _selfRef?.Dispose();
+    }
+}

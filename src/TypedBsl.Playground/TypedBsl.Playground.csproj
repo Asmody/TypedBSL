@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>TypedBsl.Playground</RootNamespace>
+    <AssemblyName>TypedBsl.Playground</AssemblyName>
+
+    <!-- Trimming выключен для первого релиза: ANTLR использует reflection,
+         при включённом trimming могут быть проблемы в runtime. Включим,
+         когда добавим DynamicallyAccessedMembers-атрибуты в ANTLR-обёртку. -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <BlazorEnableCompression>true</BlazorEnableCompression>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RunAOTCompilation>false</RunAOTCompilation>
+
+    <!-- Base href для GitHub Pages: /<repo>/ -->
+    <StaticWebAssetBasePath Condition="'$(GitHubPages)' == 'true'">/TypedBSL</StaticWebAssetBasePath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TypedBsl.Compiler\TypedBsl.Compiler.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="8.0.*" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="8.0.*" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,163 @@
+@page "/"
+@inject CompilerService Compiler
+@inject ExampleLoader Examples
+@inject IJSRuntime JS
+
+<PageTitle>TypedBSL Playground</PageTitle>
+
+<div class="playground">
+    <div class="toolbar">
+        <ExamplesDropdown SelectedId="_selectedExampleId" OnSelected="OnExampleSelected" />
+        <div class="toolbar-spacer"></div>
+        <span class="copy-status">@_actionStatus</span>
+        <button class="toolbar-button"
+                @onclick="CopyBsl"
+                disabled="@(string.IsNullOrEmpty(_generatedBsl))">
+            Copy BSL
+        </button>
+        <button class="toolbar-button"
+                @onclick="DownloadBsl"
+                disabled="@(string.IsNullOrEmpty(_generatedBsl))">
+            Download .bsl
+        </button>
+    </div>
+
+    <div class="editors-wrapper">
+        <div class="editors">
+            <div class="editor-pane">
+                <div class="editor-label">.tbsl — @_selectedExampleTitle</div>
+                <MonacoEditor @ref="_leftEditor"
+                              Language="typedbsl"
+                              InitialValue=""
+                              OnChanged="OnSourceChanged" />
+            </div>
+            <div class="editor-pane">
+                <div class="editor-label">.bsl</div>
+                <MonacoEditor @ref="_rightEditor"
+                              Language="typedbsl"
+                              ReadOnly="true" />
+            </div>
+        </div>
+
+        @if (!_isEditorReady)
+        {
+            <div class="loading-overlay">
+                <div class="loading-spinner"></div>
+                <div class="loading-text">Загрузка редактора...</div>
+            </div>
+        }
+    </div>
+
+    <DiagnosticsPanel Diagnostics="_diagnostics"
+                      HasErrors="_hasErrors"
+                      OnSelect="OnDiagnosticSelected" />
+
+    <footer class="footer">
+        <span class="footer-text">
+            TypedBSL — транспилятор современного типизированного языка в BSL
+        </span>
+        <span class="footer-links">
+            <a href="@ReleasesUrl" target="_blank" rel="noopener">Скачать CLI</a>
+            <span class="footer-sep">·</span>
+            <a href="@RepoUrl" target="_blank" rel="noopener">GitHub</a>
+        </span>
+    </footer>
+</div>
+
+@code {
+    private const string RepoUrl = "https://github.com/zerobig/TypedBSL";
+    private const string ReleasesUrl = "https://github.com/zerobig/TypedBSL/releases";
+
+    private MonacoEditor? _leftEditor;
+    private MonacoEditor? _rightEditor;
+
+    private IReadOnlyList<Diagnostic> _diagnostics = Array.Empty<Diagnostic>();
+    private bool _hasErrors;
+    private string _lastSource = "";
+    private string _generatedBsl = "";
+
+    private string _selectedExampleId = SamplesCatalog.DefaultId;
+    private string _selectedExampleTitle = "";
+    private string _actionStatus = "";
+
+    private bool _isEditorReady;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        await LoadExampleAsync(_selectedExampleId);
+        _isEditorReady = true;
+        StateHasChanged();
+    }
+
+    private async Task OnExampleSelected(string id)
+        => await LoadExampleAsync(id);
+
+    private async Task LoadExampleAsync(string id)
+    {
+        _selectedExampleId = id;
+        _selectedExampleTitle = SamplesCatalog.ById(id).Title;
+        _actionStatus = "";
+
+        var source = await Examples.LoadAsync(id);
+        _lastSource = source;
+
+        if (_leftEditor is not null)
+            await _leftEditor.SetValueAsync(source);
+
+        await RecompileAsync(source);
+    }
+
+    private async Task OnSourceChanged(string source)
+    {
+        if (source == _lastSource) return;
+        _lastSource = source;
+        await RecompileAsync(source);
+    }
+
+    private async Task RecompileAsync(string source)
+    {
+        var result = Compiler.Compile(source);
+        _diagnostics = result.Diagnostics;
+        _hasErrors = result.Diagnostics.Any(d => d.Severity == "Error");
+        _generatedBsl = result.Bsl;
+
+        if (_leftEditor is not null)
+            await _leftEditor.SetMarkersAsync(_diagnostics);
+
+        if (_rightEditor is not null)
+            await _rightEditor.SetValueAsync(result.Bsl);
+
+        StateHasChanged();
+    }
+
+    private async Task OnDiagnosticSelected(Diagnostic d)
+    {
+        if (_leftEditor is not null)
+            await _leftEditor.GotoAsync(d.Line, d.Column);
+    }
+
+    private async Task CopyBsl()
+    {
+        if (string.IsNullOrEmpty(_generatedBsl)) return;
+        await JS.InvokeVoidAsync("typedbslMonaco.copyToClipboard", _generatedBsl);
+        await ShowStatusAsync("Скопировано");
+    }
+
+    private async Task DownloadBsl()
+    {
+        if (string.IsNullOrEmpty(_generatedBsl)) return;
+        var filename = _selectedExampleId + ".bsl";
+        await JS.InvokeVoidAsync("typedbslMonaco.downloadFile", filename, _generatedBsl);
+        await ShowStatusAsync("Скачано: " + filename);
+    }
+
+    private async Task ShowStatusAsync(string text)
+    {
+        _actionStatus = text;
+        StateHasChanged();
+        await Task.Delay(2000);
+        _actionStatus = "";
+        StateHasChanged();
+    }
+}
