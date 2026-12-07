@@ -909,7 +909,11 @@ public sealed class BslCodeGenerator
     private void EmitRecordHelperCore(
         StringBuilder sb, RecordDeclAst record, MethodContext ctx, string qualifiedName)
     {
-        var directive = ctx.Directive();
+        // Тот же контракт, что в EmitFuncDeclCore: директива эмитится
+        // только если _emitDirectives (например, moduleKind=Server/Client).
+        // Для ServerCommon/ClientCommon — директив не эмитим, иначе
+        // выходной BSL невалиден в общем модуле.
+        var directive = _emitDirectives ? ctx.Directive() : null;
         if (directive is not null) sb.AppendLine(directive);
 
         var helperName = $"__typedbsl_record_{record.Name}{ctx.Suffix()}";
