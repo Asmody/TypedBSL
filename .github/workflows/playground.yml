@@ -29,20 +29,43 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Publish
-        run: >
-          dotnet publish src/TypedBsl.Playground/TypedBsl.Playground.csproj
-          -c Release
-          -o publish
-          -p:GitHubPages=true
+        run: |
+          dotnet publish src/TypedBsl.Playground/TypedBsl.Playground.csproj \
+            -c Release \
+            -o publish \
+            -p:GitHubPages=true \
+            2>&1 | tee publish.log
+
+      - name: Show publish tree
+        if: always()
+        run: |
+          echo "=== publish/ (maxdepth 3, first 100) ==="
+          find publish -maxdepth 3 -type f 2>/dev/null | head -100 || echo "(publish/ does not exist)"
+          echo "=== root dirs ==="
+          ls -la publish 2>/dev/null || echo "(no publish/)"
+          echo "=== publish.log tail ==="
+          tail -30 publish.log || true
 
       - name: Prepare for GitHub Pages
         run: |
-          cp publish/wwwroot/index.html publish/wwwroot/404.html
-          touch publish/wwwroot/.nojekyll
+          if [ -f publish/wwwroot/index.html ]; then
+            WWWROOT=publish/wwwroot
+          elif [ -f publish/index.html ]; then
+            WWWROOT=publish
+          else
+            echo "::error::Cannot find index.html. Check publish tree above."
+            exit 1
+          fi
+
+          echo "Using WWWROOT=$WWWROOT"
+          echo "WWWROOT=$WWWROOT" >> $GITHUB_ENV
+
+          cp "$WWWROOT/index.html" "$WWWROOT/404.html"
+          touch "$WWWROOT/.nojekyll"
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: publish/wwwroot
+          path: ${{ env.WWWROOT }}
 
   deploy:
     needs: build
