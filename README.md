@@ -1,5 +1,7 @@
 # TypedBSL
 
+[![OpenYellow](https://openyellow.openintegrations.dev/data/badges/1486408590.svg)](https://openyellow.org/grid?filter=top&repo=1486408590)
+
 Транспилятор TypedBSL в стандартный BSL (язык 1С:Предприятие).
 
 TypedBSL — это язык программирования со статической типизацией, лямбдами,
