@@ -512,13 +512,11 @@ public sealed class SemanticAnalyzer
     {
         var target = TypeOf(m.Target, scope);
 
-        // TypeVar: раскрываем bound. Если нет bound — ошибка (member access
-        // на неизвестном типе невозможен, нужен bound-Record/Struct).
         if (target is TypeVarType tv)
         {
             if (tv.Bound is null)
             {
-                TypeErrorOrWarn(m.Span,
+                TypeErrorOrWarn(MemberSpan(m),
                     $"Доступ к члену '{m.Member}' на обобщённом параметре без bound. " +
                     $"Добавьте bound (например, '<{tv.Name}: RecordName>').");
                 return Type.Unknown;
@@ -532,18 +530,9 @@ public sealed class SemanticAnalyzer
             if (field is not null) return field.Type;
 
             var msg = $"Record '{rt.Name}' has no field '{m.Member}'.";
-            if (_strict) Error(m.Span, msg);
-            else Warn(m.Span, msg + " (non-strict: use --strict to fail on this)");
+            if (_strict) Error(MemberSpan(m), msg);
+            else Warn(MemberSpan(m), msg + " (non-strict: use --strict to fail on this)");
             return Type.Unknown;
-        }
-
-        // Платформенные типы: свойства (Запрос.Текст, РезультатЗапроса.Пустой)
-        var platformName = NormalizeForPlatformLookup(target);
-        if (platformName is not null
-            && PlatformTypeRegistry.TryGet(platformName, out var pt)
-            && pt.Properties.TryGetValue(m.Member, out var propType))
-        {
-            return propType;
         }
 
         if (target is not StructType st)
@@ -557,9 +546,22 @@ public sealed class SemanticAnalyzer
 
         var msg2 = $"Структура не имеет поля '{m.Member}'. " +
                    "Объявите переменную как 'Перем X: Структура' для динамического доступа.";
-        if (_strict) Error(m.Span, msg2);
-        else Warn(m.Span, msg2 + " (non-strict: use --strict to fail on this)");
+        if (_strict) Error(MemberSpan(m), msg2);
+        else Warn(MemberSpan(m), msg2 + " (non-strict: use --strict to fail on this)");
         return Type.Unknown;
+    }
+
+    /// <summary>
+    /// Span только члена MemberAccessExprAst (без Target). Покрывает
+    /// последние m.Member.Length символов до конца выражения.
+    ///
+    /// Для <c>U.Email</c> со span 1:4..1:11 и Member = "Email" (5 символов)
+    /// возвращает 1:6..1:11 — подсвечивается только "Email".
+    /// </summary>
+    private static SourceSpan MemberSpan(MemberAccessExprAst m)
+    {
+        var start = m.Span.EndColumn - m.Member.Length;
+        return new SourceSpan(m.Span.EndLine, start, m.Span.EndLine, m.Span.EndColumn);
     }
 
     // ───────────── Index access ─────────────
