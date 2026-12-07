@@ -20,7 +20,8 @@ public sealed record PassResult(ModuleAst Module, IReadOnlyList<Diagnostic> Diag
 public sealed record PipelineResult(
     ModuleAst FinalModule,
     IReadOnlyList<Diagnostic> Diagnostics,
-    ModuleKind ModuleKind)
+    ModuleKind ModuleKind,
+    CommentAttachments Comments)
 {
     public bool HasErrors => Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
 }

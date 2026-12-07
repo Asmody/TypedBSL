@@ -165,6 +165,8 @@ internal sealed class EscapeAnalyzer
             case ContinueStmtAst:
             case BreakStmtAst:
             case GotoStmtAst:
+            case RegionStmtAst:
+            case EndRegionStmtAst:
                 break;
         }
     }

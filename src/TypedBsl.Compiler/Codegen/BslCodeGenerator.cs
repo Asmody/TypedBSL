@@ -23,11 +23,13 @@ public sealed class BslCodeGenerator
     private bool _emitDirectives = true;
     private string? _dispatcherModuleName;
     private readonly HashSet<string> _generatedHelpers = new();
+    private CommentAttachments _comments = CommentAttachments.Empty;
 
     public CodegenResult Generate(
         ModuleAst module,
         bool emitDirectives = true,
-        string? dispatcherModuleName = null)
+        string? dispatcherModuleName = null,
+        CommentAttachments? comments = null)
     {
         _diagnostics.Clear();
         _helpers.Clear();
@@ -36,6 +38,7 @@ public sealed class BslCodeGenerator
         _rtHelperCounter = 0;
         _emitDirectives = emitDirectives;
         _dispatcherModuleName = dispatcherModuleName;
+        _comments = comments ?? CommentAttachments.Empty;
         _recordUsageContexts.Clear();
 
         _globalNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -64,22 +67,49 @@ public sealed class BslCodeGenerator
         _currentContext = savedContext;
 
         foreach (var h in _helpers) { body.AppendLine(); body.Append(h); }
+
         foreach (var record in module.RecordsOrEmpty)
         {
             if (!_recordUsageContexts.TryGetValue(record.Name, out var contexts))
-                continue;   // record объявлен, но нигде не используется — helper не нужен
+                continue;
             var qualifiedName = _recordQualifiedNames[record.Name];
-            foreach (var ctx in contexts.OrderBy(c => c))
+            foreach (var ctx in contexts.OrderBy(x => x))
             {
                 body.AppendLine();
-                EmitRecordHelper(body, record, ctx, qualifiedName);
+                EmitWithComments(body, record.Span, 0,
+                    () => EmitRecordHelperCore(body, record, ctx, qualifiedName));
             }
         }
 
         var sb = new StringBuilder();
+
+        // Header-комментарии (лицензия, шапка модуля) — в самом начале output
+        if (_comments.Header.Count > 0)
+        {
+            foreach (var h in _comments.Header) sb.AppendLine(h);
+            sb.AppendLine();
+        }
+
+        // Leading-комментарии к module variables — перед строкой Перем.
+        foreach (var v in module.Variables)
+            if (!v.IsExport)
+            {
+                var anchor = new SourceSpan(v.Span.Line, 0, v.Span.EndLine, v.Span.EndColumn);
+                foreach (var cm in _comments.At(anchor))
+                    if (cm.Placement == CommentPlacement.LeadingDeclaration)
+                        sb.AppendLine(cm.Text);
+            }
+
         var nonExport = module.Variables.Where(v => !v.IsExport).Select(v => v.Name).ToList();
-        var export = module.Variables.Where(v => v.IsExport).Select(v => v.Name).ToList();
         if (nonExport.Count > 0) sb.AppendLine($"Перем {string.Join(", ", nonExport)};");
+
+        foreach (var v in module.Variables)
+            if (v.IsExport)
+                foreach (var cm in _comments.At(v.Span))
+                    if (cm.Placement == CommentPlacement.LeadingDeclaration)
+                        sb.AppendLine(cm.Text);
+
+        var export = module.Variables.Where(v => v.IsExport).Select(v => v.Name).ToList();
         if (export.Count > 0) sb.AppendLine($"Перем {string.Join(", ", export)} Экспорт;");
 
         sb.Append(body);
@@ -90,6 +120,16 @@ public sealed class BslCodeGenerator
 
     private void EmitFuncDecl(StringBuilder sb, FuncDeclAst f)
     {
+        EmitWithComments(sb, f.Span, 0, () => EmitFuncDeclCore(sb, f));
+    }
+
+    private void EmitFuncDeclCore(StringBuilder sb, FuncDeclAst f)
+    {
+        // Preprocessors (#Область / #КонецОбласти), привязанные к объявлению,
+        // эмитятся ДО директив и сигнатуры функции.
+        foreach (var p in f.PreprocessorsOrEmpty)
+            EmitStmtCore(sb, p, 0);
+
         var ctxDirective = f.Context.Directive();
         if (_emitDirectives && ctxDirective is not null) sb.AppendLine(ctxDirective);
 
@@ -108,7 +148,6 @@ public sealed class BslCodeGenerator
 
         sb.AppendLine($"{asyncPrefix}{kw} {f.Name}({paramsList}){exportSuffix}");
 
-        // Локальные переменные (от пользовательских Перем и от LetDesugar)
         if (f.LocalVars.Count > 0)
             sb.AppendLine($"    Перем {string.Join(", ", f.LocalVars.Select(v => v.Name))};");
 
@@ -128,6 +167,11 @@ public sealed class BslCodeGenerator
     }
 
     private void EmitStmt(StringBuilder sb, StmtAst stmt, int indent)
+    {
+        EmitWithComments(sb, stmt.Span, indent, () => EmitStmtCore(sb, stmt, indent));
+    }
+
+    private void EmitStmtCore(StringBuilder sb, StmtAst stmt, int indent)
     {
         var ind = new string(' ', indent * 4);
         switch (stmt)
@@ -229,9 +273,15 @@ public sealed class BslCodeGenerator
                 EmitBlock(sb, bl, indent);
                 break;
 
+            case RegionStmtAst r:
+                sb.AppendLine($"{ind}#Область {r.Name}");
+                break;
+
+            case EndRegionStmtAst:
+                sb.AppendLine($"{ind}#КонецОбласти");
+                break;
+
             case VarDeclStmtAst:
-                // После Defunctionalizer не должно существовать: локальные переменные
-                // описаны в FuncDeclAst.LocalVars.
                 break;
         }
     }
@@ -809,7 +859,7 @@ public sealed class BslCodeGenerator
         return $"Новый({string.Join(", ", allArgs)})";
     }
 
-    private static void EmitRecordHelper(
+    private void EmitRecordHelperCore(
         StringBuilder sb, RecordDeclAst record, MethodContext ctx, string qualifiedName)
     {
         var directive = ctx.Directive();
@@ -909,6 +959,24 @@ public sealed class BslCodeGenerator
         h.AppendLine("КонецФункции");
         _helpers.Add(h.ToString());
         return key;
+    }
+
+    private void EmitWithComments(
+        StringBuilder sb, SourceSpan span, int indent, Action emit)
+    {
+        var ind = new string(' ', indent * 4);
+        var attached = _comments.At(span);
+
+        foreach (var cm in attached)
+            if (cm.Placement is CommentPlacement.LeadingDeclaration
+                             or CommentPlacement.LeadingStatement)
+                sb.AppendLine($"{ind}{cm.Text}");
+
+        emit();
+
+        foreach (var cm in attached)
+            if (cm.Placement == CommentPlacement.TrailingStatement)
+                sb.AppendLine($"{ind}{cm.Text}");
     }
 
     private void Error(SourceSpan span, string message)

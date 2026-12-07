@@ -61,13 +61,16 @@ public sealed class ProjectPipeline
         // ─── Phase 2: per-module lowering ───
 
         var finalAsts = new Dictionary<string, ModuleAst>(StringComparer.OrdinalIgnoreCase);
+        var moduleComments = new Dictionary<string, CommentAttachments>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var m in ctx.Modules)
         {
-            var (finalAst, moduleDiags) = ProcessModule(m, ctx);
+            var (finalAst, comments, moduleDiags) = ProcessModule(m, ctx);
             allDiags.AddRange(moduleDiags);
             if (HasErrors(moduleDiags))
                 return new ProjectPipelineResult(Array.Empty<CompiledModule>(), allDiags);
             finalAsts[m.Name] = finalAst;
+            moduleComments[m.Name] = comments;
         }
 
         // ─── Phase 3: runtime-модули ───
@@ -100,7 +103,10 @@ public sealed class ProjectPipeline
             var cg = new BslCodeGenerator().Generate(
                 finalAsts[m.Name],
                 emitDirectives: m.Kind.EmitsDirectives(),
-                dispatcherModuleName: dispatcher);
+                dispatcherModuleName: dispatcher,
+                comments: moduleComments.TryGetValue(m.Name, out var c)
+                    ? c
+                    : CommentAttachments.Empty);
             allDiags.AddRange(cg.Diagnostics);
             if (HasErrors(cg.Diagnostics))
                 return new ProjectPipelineResult(compiled, allDiags);
@@ -122,33 +128,34 @@ public sealed class ProjectPipeline
         _ => null,
     };
 
-    private static (ModuleAst Final, IReadOnlyList<Diagnostic> Diags) ProcessModule(
-        ModuleInfo module, ProjectContext project)
+    private static (ModuleAst Final, CommentAttachments Comments, IReadOnlyList<Diagnostic> Diags)
+        ProcessModule(ModuleInfo module, ProjectContext project)
     {
         var passCtx = new PassContext(
             project.IsStrict,
             module.Kind,
-            sourceText: null,
+            sourceText: module.SourceText,
             project: project,
             dispatcherModuleName: DispatcherFor(module.Kind));
 
         IAstPass[] passes =
         {
-            new LetDesugarPass(),
-            new UfcsDesugarPass(),
-            new RecordDesugarPass(),
-            new ResolveModuleContextPass(),
-            new SemanticAnalyzePass(project),
-            new RecordResolvePass(),
-            new ContextValidatePass(),
-            new RecordMethodCallDesugarPass(),
-            new EscapeAnalysisPass(),
-            new InlineArrayDesugarPass(),
-            new InlineStructDesugarPass(),
-            new DefunctionalizePass(),
-            new LambdaMaterializerPass(),
-            new RewriteHoFBodiesPass(),
-        };
+        new CommentCapturePass(),
+        new LetDesugarPass(),
+        new UfcsDesugarPass(),
+        new RecordDesugarPass(),
+        new ResolveModuleContextPass(),
+        new SemanticAnalyzePass(project),
+        new RecordResolvePass(),
+        new ContextValidatePass(),
+        new RecordMethodCallDesugarPass(),
+        new EscapeAnalysisPass(),
+        new InlineArrayDesugarPass(),
+        new InlineStructDesugarPass(),
+        new DefunctionalizePass(),
+        new LambdaMaterializerPass(),
+        new RewriteHoFBodiesPass(),
+    };
 
         var diags = new List<Diagnostic>();
         var current = module.Ast;
@@ -166,16 +173,17 @@ public sealed class ProjectPipeline
                     $"[internal] Pass '{pass.Name}' in module '{module.Name}' " +
                     $"threw {ex.GetType().Name}: {ex.Message}",
                     DiagnosticSeverity.Error));
-                return (current, diags);
+                return (current, passCtx.Get<CommentAttachments>() ?? CommentAttachments.Empty, diags);
             }
 
             diags.AddRange(result.Diagnostics);
             current = result.Module;
 
             if (HasErrors(result.Diagnostics))
-                return (current, diags);
+                return (current, passCtx.Get<CommentAttachments>() ?? CommentAttachments.Empty, diags);
         }
-        return (current, diags);
+
+        return (current, passCtx.Get<CommentAttachments>() ?? CommentAttachments.Empty, diags);
     }
 
     private static bool HasErrors(IReadOnlyList<Diagnostic> diags)

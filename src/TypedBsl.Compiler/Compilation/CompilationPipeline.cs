@@ -23,6 +23,7 @@ public sealed class CompilationPipeline
     /// </summary>
     public static CompilationPipeline CreateDefault() => new(new IAstPass[]
     {
+        new CommentCapturePass(),
         new ControlCommentApplyPass(),
         new LetDesugarPass(),
         new UfcsDesugarPass(),
@@ -47,6 +48,7 @@ public sealed class CompilationPipeline
     /// </summary>
     public static CompilationPipeline CreateWithRecheck() => new(new IAstPass[]
     {
+        new CommentCapturePass(),
         new ControlCommentApplyPass(),
         new LetDesugarPass(),
         new UfcsDesugarPass(),
@@ -91,7 +93,11 @@ public sealed class CompilationPipeline
                     SourceSpan.None,
                     $"[internal] Pass '{pass.Name}' threw {ex.GetType().Name}: {ex.Message}",
                     DiagnosticSeverity.Error));
-                return new PipelineResult(current, allDiagnostics, ctx.ModuleKind);
+                return new PipelineResult(
+                    current,
+                    allDiagnostics,
+                    ctx.ModuleKind,
+                    ctx.Get<CommentAttachments>() ?? CommentAttachments.Empty);
             }
 
             allDiagnostics.AddRange(result.Diagnostics);
@@ -101,6 +107,10 @@ public sealed class CompilationPipeline
                 break;
         }
 
-        return new PipelineResult(current, allDiagnostics, ctx.ModuleKind);
+        return new PipelineResult(
+            current,
+            allDiagnostics,
+            ctx.ModuleKind,
+            ctx.Get<CommentAttachments>() ?? CommentAttachments.Empty);
     }
 }

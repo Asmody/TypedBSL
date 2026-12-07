@@ -113,7 +113,8 @@ public sealed class LoadProjectPass : IProjectPass
                 Kind: kind,
                 Ast: ast with { ModuleName = name },
                 Usings: ast.UsingsOrEmpty,
-                ConfigPath: entry.ConfigPath));
+                ConfigPath: entry.ConfigPath,
+                SourceText: sourceText));
         }
 
         return new ProjectPassResult(diagnostics);

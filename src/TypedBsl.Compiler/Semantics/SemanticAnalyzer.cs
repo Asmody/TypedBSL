@@ -261,6 +261,8 @@ public sealed class SemanticAnalyzer
             case ContinueStmtAst:
             case BreakStmtAst:
             case GotoStmtAst:
+            case RegionStmtAst:
+            case EndRegionStmtAst:
                 break;
         }
     }

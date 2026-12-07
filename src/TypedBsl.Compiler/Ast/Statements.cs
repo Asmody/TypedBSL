@@ -24,3 +24,9 @@ public sealed record LabelStmtAst(SourceSpan Span, string Name, StmtAst? Inner) 
 public sealed record AddHandlerStmtAst(SourceSpan Span, ExprAst Event, ExprAst Handler) : StmtAst(Span);
 public sealed record RemoveHandlerStmtAst(SourceSpan Span, ExprAst Event, ExprAst Handler) : StmtAst(Span);
 public sealed record WaitStmtAst(SourceSpan Span, ExprAst Operand) : StmtAst(Span);
+
+/// <summary>#Область Имя</summary>
+public sealed record RegionStmtAst(SourceSpan Span, string Name) : StmtAst(Span);
+
+/// <summary>#КонецОбласти</summary>
+public sealed record EndRegionStmtAst(SourceSpan Span) : StmtAst(Span);

@@ -20,37 +20,52 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
     {
         var span = SpanOf(context);
         var vars = new List<VarDeclAst>();
-        if (context.moduleVars() is { } mv)
-            foreach (var mvItem in mv.moduleVar())
-                foreach (var decl in mvItem.moduleVarsList().moduleVarDeclaration())
-                    if (Visit(decl) is VarDeclAst v) vars.Add(v);
-
         var records = new List<RecordDeclAst>();
-        foreach (var rd in context.recordDeclaration())
-            if (Visit(rd) is RecordDeclAst r) records.Add(r);
-
         var funcs = new List<FuncDeclAst>();
-        if (context.subs() is { } subs)
-            foreach (var sub in subs.sub())
-                if (Visit(sub) is FuncDeclAst f) funcs.Add(f);
-
         var stmts = new List<StmtAst>();
-        if (context.fileCodeBlockBeforeSub() is { } pre
-            && Visit(pre) is BlockStmtAst preBlock)
-            stmts.AddRange(preBlock.Statements);
-        if (context.fileCodeBlock() is { } fcb
-            && Visit(fcb) is BlockStmtAst endBlock)
-            stmts.AddRange(endBlock.Statements);
-
         var usings = new List<string>();
-        if (context.moduleAnnotations() is { } ma)
+
+        var children = context.children;
+        if (children is not null)
         {
-            foreach (var use in ma.use())
+            foreach (var child in children)
             {
-                var usedLib = use.usedLib();
-                var name = usedLib.PREPROC_STRING()?.GetText()?.Trim('"')
-                        ?? usedLib.PREPROC_IDENTIFIER()?.GetText();
-                if (!string.IsNullOrEmpty(name)) usings.Add(name);
+                if (child is null) continue;
+                switch (child)
+                {
+                    case BSLParser.ModuleAnnotationsContext ma:
+                        foreach (var use in ma.use())
+                        {
+                            var usedLib = use.usedLib();
+                            var name = usedLib.PREPROC_STRING()?.GetText()?.Trim('"')
+                                    ?? usedLib.PREPROC_IDENTIFIER()?.GetText();
+                            if (!string.IsNullOrEmpty(name)) usings.Add(name);
+                        }
+                        break;
+                    case BSLParser.ModuleVarsContext mv:
+                        foreach (var mvItem in mv.moduleVar())
+                            foreach (var decl in mvItem.moduleVarsList().moduleVarDeclaration())
+                                if (Visit(decl) is VarDeclAst v) vars.Add(v);
+                        break;
+                    case BSLParser.PreprocessorContext pp:
+                        if (Visit(pp) is StmtAst st) stmts.Add(st);
+                        break;
+                    case BSLParser.RecordDeclarationContext rd:
+                        if (Visit(rd) is RecordDeclAst r) records.Add(r);
+                        break;
+                    case BSLParser.SubsContext subs:
+                        foreach (var sub in subs.sub())
+                            if (Visit(sub) is FuncDeclAst f) funcs.Add(f);
+                        break;
+                    case BSLParser.FileCodeBlockBeforeSubContext pre:
+                        if (Visit(pre) is BlockStmtAst preBlock)
+                            stmts.AddRange(preBlock.Statements);
+                        break;
+                    case BSLParser.FileCodeBlockContext fcb:
+                        if (Visit(fcb) is BlockStmtAst endBlock)
+                            stmts.AddRange(endBlock.Statements);
+                        break;
+                }
             }
         }
 
@@ -59,6 +74,23 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
             span, vars, funcs, body,
             Usings: usings.Count > 0 ? usings : null,
             Records: records.Count > 0 ? records : null);
+    }
+
+    public override AstNode? VisitRegionStart(BSLParser.RegionStartContext context)
+    {
+        var span = SpanOf(context);
+        var name = context.regionName()?.GetText() ?? "";
+        return new RegionStmtAst(span, name);
+    }
+
+    public override AstNode? VisitRegionEnd(BSLParser.RegionEndContext context)
+        => new EndRegionStmtAst(SpanOf(context));
+
+    public override AstNode? VisitPreprocessor(BSLParser.PreprocessorContext context)
+    {
+        if (context.regionStart() is { } rs) return Visit(rs);
+        if (context.regionEnd() is { } re) return Visit(re);
+        return null;
     }
 
     public override AstNode? VisitModuleVarDeclaration(BSLParser.ModuleVarDeclarationContext context)
@@ -127,31 +159,39 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
         var isExport = proc?.EXPORT_KEYWORD() is not null || func?.EXPORT_KEYWORD() is not null;
         var isAsync = proc?.ASYNC_KEYWORD() is not null || func?.ASYNC_KEYWORD() is not null;
 
+        // Compiler directives (&НаКлиенте, &Перед, ...)
         var directives = new List<string>();
-        if (proc?.compilerDirective() is { } pds) foreach (var d in pds) directives.Add(d.GetText());
-        if (func?.compilerDirective() is { } fds) foreach (var d in fds) directives.Add(d.GetText());
-        // &Перед/&После/&Вместо/&ИзменениеИКонтроль — тоже в CompilerDirectives
-        if (proc?.annotation() is { } pas) foreach (var d in pas) directives.Add(d.GetText());
-        if (func?.annotation() is { } fas) foreach (var d in fas) directives.Add(d.GetText());
+        if (proc?.compilerDirective() is { } pds)
+            foreach (var d in pds) directives.Add(d.GetText());
+        if (func?.compilerDirective() is { } fds)
+            foreach (var d in fds) directives.Add(d.GetText());
+        if (proc?.annotation() is { } pas)
+            foreach (var d in pas) directives.Add(d.GetText());
+        if (func?.annotation() is { } fas)
+            foreach (var d in fas) directives.Add(d.GetText());
 
-        // generic params
+        // Preprocessors (#Область / #КонецОбласти перед функцией)
+        var preprocessors = new List<StmtAst>();
+        if (proc?.preprocessor() is { } pps)
+            foreach (var p in pps)
+                if (Visit(p) is StmtAst st) preprocessors.Add(st);
+        if (func?.preprocessor() is { } fps)
+            foreach (var p in fps)
+                if (Visit(p) is StmtAst st) preprocessors.Add(st);
+
+        // Generic-параметры <T, R>
         var genericParams = new List<string>();
         if (proc?.typeParams() is { } ptp)
             foreach (var id in ptp.IDENTIFIER()) genericParams.Add(id.GetText());
         if (func?.typeParams() is { } ftp)
             foreach (var id in ftp.IDENTIFIER()) genericParams.Add(id.GetText());
 
-
-        // ─── Парсим Context из директив ───
+        // Контекст исполнения из директив
         var context = MethodContext.Unknown;
         foreach (var d in directives)
         {
             var parsed = ParseContext(d);
-            if (parsed != MethodContext.Unknown)
-            {
-                context = parsed;
-                break;
-            }
+            if (parsed != MethodContext.Unknown) { context = parsed; break; }
         }
 
         var localVars = new List<VarDeclAst>();
@@ -160,14 +200,16 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
                 foreach (var d in s.subVarsList().subVarDeclaration())
                     if (Visit(d) is VarDeclAst v) localVars.Add(v);
 
-        var codeBlock = body?.codeBlock() is { } cb && Visit(cb) is BlockStmtAst b ? b
+        var codeBlock = body?.codeBlock() is { } cb && Visit(cb) is BlockStmtAst b
+            ? b
             : new BlockStmtAst(span, Array.Empty<StmtAst>());
 
         return new FuncDeclAst(
             span, name, parameters, localVars, returnType, codeBlock,
             isFunction, isExport, isAsync, directives,
             Context: context,
-            GenericParams: genericParams.Count > 0 ? genericParams : null);
+            GenericParams: genericParams.Count > 0 ? genericParams : null,
+            Preprocessors: preprocessors.Count > 0 ? preprocessors : null);
     }
 
     private IReadOnlyList<ParamAst> CollectParams(BSLParser.ParamListContext paramList)
@@ -183,14 +225,33 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
     public override AstNode? VisitCodeBlock(BSLParser.CodeBlockContext context)
     {
         var stmts = new List<StmtAst>();
-        foreach (var s in context.statement())
-            if (Visit(s) is StmtAst st) stmts.Add(st);
+        var children = context.children;
+        if (children is not null)
+        {
+            foreach (var child in children)
+            {
+                if (child is null) continue;
+                AstNode? visited = child switch
+                {
+                    BSLParser.StatementContext s => Visit(s),
+                    BSLParser.PreprocessorContext p => Visit(p),
+                    _ => null,
+                };
+                if (visited is StmtAst st) stmts.Add(st);
+            }
+        }
         return new BlockStmtAst(SpanOf(context), stmts);
     }
 
     public override AstNode? VisitStatement(BSLParser.StatementContext context)
     {
-        if (context.letStatement() is { } ls) return Visit(ls);
+        // Preprocessor (region) — самый приоритетный, потому что может быть
+        // вместе с label/assignment в некоторых грамматиках
+        if (context.preprocessor() is { } pp)
+            return Visit(pp);
+
+        if (context.letStatement() is { } ls)
+            return Visit(ls);
 
         if (context.label() is { } lbl)
         {
@@ -199,13 +260,16 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
             else if (context.callStatement() is { } c) inner = Visit(c) as StmtAst;
             else if (context.waitStatement() is { } w) inner = Visit(w) as StmtAst;
             else if (context.compoundStatement() is { } cs) inner = Visit(cs) as StmtAst;
-            // preprocessor — пропускаем, не входит в MVP
+            else if (context.preprocessor() is { } pInner) inner = Visit(pInner) as StmtAst;
             return new LabelStmtAst(SpanOf(context), lbl.labelName().GetText(), inner);
         }
+
         if (context.assignment() is { } a2) return Visit(a2);
         if (context.callStatement() is { } c2) return Visit(c2);
         if (context.waitStatement() is { } w2) return Visit(w2);
         if (context.compoundStatement() is { } cs2) return Visit(cs2);
+
+        // Голый `;` или другие statement без полезной нагрузки
         return null;
     }
 

@@ -24,10 +24,20 @@ public sealed record FuncDeclAst(
     bool IsAsync,
     IReadOnlyList<string> CompilerDirectives,
     MethodContext Context = MethodContext.Unknown,
-    IReadOnlyList<string>? GenericParams = null) : AstNode(Span)
+    IReadOnlyList<string>? GenericParams = null,
+    IReadOnlyList<StmtAst>? Preprocessors = null) : AstNode(Span)
 {
     public IReadOnlyList<string> GenericParamsOrEmpty
         => GenericParams ?? Array.Empty<string>();
+
+    /// <summary>
+    /// Preprocessor-директивы перед объявлением функции (#Область, #КонецОбласти).
+    /// Извлекаются из procDeclaration/funcDeclaration, потому что BSL-грамматика
+    /// относит их к объявлению функции, а не к предыдущему блоку.
+    /// Эмитятся codegen'ом <b>перед</b> сигнатурой функции.
+    /// </summary>
+    public IReadOnlyList<StmtAst> PreprocessorsOrEmpty
+        => Preprocessors ?? Array.Empty<StmtAst>();
 }
 
 public sealed record ModuleAst(

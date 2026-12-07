@@ -1,0 +1,351 @@
+﻿using Antlr4.Runtime;
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Semantics;
+
+namespace TypedBsl.Compiler.Compilation.Passes;
+
+/// <summary>
+/// Захватывает <c>LINE_COMMENT</c> из скрытого канала ANTLR и привязывает
+/// к AST-узлам:
+///
+///   Header             — блок комментариев до первой декларации, отделённый
+///                        пустой строкой. Лицензии, шапка модуля.
+///   LeadingDeclaration — непосредственно перед декларацией (Функция/Record/Перем).
+///   LeadingStatement   — непосредственно перед statement в теле.
+///   TrailingStatement  — на той же строке после statement (эмитится со следующей
+///                        строки в MVP).
+///
+/// Для trailing привязка идёт только к statement-спанам (не к вложенным
+/// expression-спанам), иначе trailing приклеится к последнему литералу.
+///
+/// Control comments <c>// typedbsl ...</c> пропускаются — обработаны
+/// <see cref="ControlCommentApplyPass"/>.
+///
+/// Первый проход в pipeline: работает на исходном AST до lowering.
+/// Требует <see cref="PassContext.SourceText"/>; если null — no-op.
+/// </summary>
+public sealed class CommentCapturePass : IAstPass
+{
+    public string Name => "Comment Capture";
+
+    public PassResult Run(ModuleAst module, PassContext context)
+    {
+        if (string.IsNullOrEmpty(context.SourceText))
+            return new PassResult(module, Array.Empty<Diagnostic>());
+
+        var rawComments = ReadComments(context.SourceText);
+        if (rawComments.Count == 0)
+            return new PassResult(module, Array.Empty<Diagnostic>());
+
+        var allSpans = new List<SourceSpan>();
+        var declSpans = new HashSet<SourceSpan>();
+        var stmtSpans = new HashSet<SourceSpan>();
+        CollectSpans(module, allSpans, declSpans, stmtSpans);
+        allSpans.Sort((a, b) =>
+            a.Line != b.Line ? a.Line.CompareTo(b.Line) : a.Column.CompareTo(b.Column));
+
+        var diagnostics = new List<Diagnostic>();
+        var header = new List<string>();
+        var byAnchor = new Dictionary<SourceSpan, List<AttachedComment>>();
+
+        foreach (var block in GroupIntoBlocks(rawComments))
+        {
+            var firstLine = block[0].Line;
+            var lastLine = block[^1].Line;
+            var firstCol = block[0].Column;
+
+            // Trailing: на той же строке, что и блок, есть statement-узел,
+            // заканчивающийся до комментария
+            var trailingNode = allSpans
+                .Where(s => s.Line == lastLine
+                            && s.EndColumn <= firstCol
+                            && (stmtSpans.Contains(s) || declSpans.Contains(s)))
+                .Cast<SourceSpan?>()
+                .LastOrDefault();
+
+            if (trailingNode is { } tn)
+            {
+                Attach(byAnchor, tn, block, CommentPlacement.TrailingStatement, tn);
+                continue;
+            }
+
+            // Next: первый AST-узел после блока
+            var nextNode = allSpans
+                .Where(s => s.Line > lastLine)
+                .Cast<SourceSpan?>()
+                .FirstOrDefault();
+
+            if (nextNode is not { } nn)
+            {
+                diagnostics.Add(new Diagnostic(
+                    new SourceSpan(firstLine, block[0].Column, lastLine, 0),
+                    $"Comment block at line {firstLine} is not attached to any AST node.",
+                    DiagnosticSeverity.Warning));
+                continue;
+            }
+
+            var blankLineBetween = nn.Line > lastLine + 1;
+
+            // Header: блок до первой декларации, отделён пустой строкой
+            if (blankLineBetween && IsBeforeFirstDeclaration(module, nn))
+            {
+                foreach (var c in block) header.Add(c.Text);
+                continue;
+            }
+
+            // Leading (нужна смежность, без пустой строки)
+            if (!blankLineBetween)
+            {
+                var placement = declSpans.Contains(nn)
+                    ? CommentPlacement.LeadingDeclaration
+                    : CommentPlacement.LeadingStatement;
+                Attach(byAnchor, nn, block, placement, nn);
+                continue;
+            }
+
+            diagnostics.Add(new Diagnostic(
+                new SourceSpan(firstLine, block[0].Column, lastLine, 0),
+                $"Comment block at line {firstLine} is separated from the next " +
+                $"AST node (line {nn.Line}) by a blank line; dropping.",
+                DiagnosticSeverity.Warning));
+        }
+
+        var byAnchorReadonly = byAnchor.ToDictionary(
+            kv => kv.Key,
+            kv => (IReadOnlyList<AttachedComment>)kv.Value);
+        context.Set(new CommentAttachments(header, byAnchorReadonly));
+        return new PassResult(module, diagnostics);
+    }
+
+    // ───────────── lexer ─────────────
+
+    private static List<(string Text, int Line, int Column)> ReadComments(string source)
+    {
+        var lexer = new BSLLexer(CharStreams.fromString(source));
+        var stream = new CommonTokenStream(lexer);
+        stream.Fill();
+
+        var result = new List<(string, int, int)>();
+        foreach (var t in stream.GetTokens())
+        {
+            if (t.Channel != TokenConstants.HiddenChannel) continue;
+            if (t.Type != BSLLexer.LINE_COMMENT) continue;
+
+            var text = t.Text ?? "";
+            if (text.Length == 0) continue;
+            if (text.StartsWith("// typedbsl", StringComparison.Ordinal)) continue;
+
+            result.Add((text, t.Line, t.Column));
+        }
+        return result;
+    }
+
+    // ───────────── grouping ─────────────
+
+    private static List<List<(string Text, int Line, int Column)>> GroupIntoBlocks(
+        List<(string Text, int Line, int Column)> comments)
+    {
+        var blocks = new List<List<(string, int, int)>>();
+        List<(string, int, int)>? current = null;
+        int? prevLine = null;
+
+        foreach (var c in comments)
+        {
+            if (current is null || c.Line > prevLine!.Value + 1)
+            {
+                current = new List<(string, int, int)>();
+                blocks.Add(current);
+            }
+            current.Add(c);
+            prevLine = c.Line;
+        }
+        return blocks;
+    }
+
+    private static void Attach(
+        Dictionary<SourceSpan, List<AttachedComment>> map,
+        SourceSpan anchor,
+        List<(string Text, int Line, int Column)> block,
+        CommentPlacement placement,
+        SourceSpan anchorSpan)
+    {
+        if (!map.TryGetValue(anchor, out var list))
+        {
+            list = new List<AttachedComment>();
+            map[anchor] = list;
+        }
+        foreach (var c in block)
+        {
+            list.Add(new AttachedComment(
+                c.Text,
+                new SourceSpan(c.Line, c.Column, c.Line, c.Column + c.Text.Length),
+                placement,
+                anchorSpan));
+        }
+    }
+
+    private static bool IsBeforeFirstDeclaration(ModuleAst module, SourceSpan span)
+    {
+        int firstDeclLine = int.MaxValue;
+        if (module.Variables.Count > 0)
+            firstDeclLine = Math.Min(firstDeclLine, module.Variables[0].Span.Line);
+        if (module.RecordsOrEmpty.Count > 0)
+            firstDeclLine = Math.Min(firstDeclLine, module.RecordsOrEmpty[0].Span.Line);
+        if (module.Declarations.Count > 0)
+            firstDeclLine = Math.Min(firstDeclLine, module.Declarations[0].Span.Line);
+
+        return firstDeclLine == int.MaxValue || span.Line <= firstDeclLine;
+    }
+
+    // ───────────── AST traversal ─────────────
+
+    private static void CollectSpans(
+        ModuleAst module,
+        List<SourceSpan> all,
+        HashSet<SourceSpan> decls,
+        HashSet<SourceSpan> stmts)
+    {
+        foreach (var v in module.Variables)
+        {
+            var anchor = new SourceSpan(v.Span.Line, 0, v.Span.EndLine, v.Span.EndColumn);
+            all.Add(anchor);
+            decls.Add(anchor);
+            stmts.Add(anchor);
+        }
+        foreach (var r in module.RecordsOrEmpty)
+        {
+            all.Add(r.Span);
+            decls.Add(r.Span);
+            stmts.Add(r.Span);
+            foreach (var f in r.Fields) all.Add(f.Span);
+        }
+        foreach (var f in module.Declarations)
+        {
+            all.Add(f.Span);
+            decls.Add(f.Span);
+            stmts.Add(f.Span);
+            foreach (var p in f.Params) all.Add(p.Span);
+            foreach (var lv in f.LocalVars) all.Add(lv.Span);
+            CollectStmt(f.Body, all, stmts);
+        }
+        CollectStmt(module.TopLevelStatements, all, stmts);
+    }
+
+    private static void CollectStmt(
+        StmtAst stmt, List<SourceSpan> all, HashSet<SourceSpan> stmts)
+    {
+        // BlockStmtAst — контейнер, не anchor. Его Span совпадает по началу
+        // с первым вложенным statement, что ломает выбор nextNode при сортировке
+        // (блок оказывается раньше и «съедает» комментарий). Рекурсируем сразу.
+        if (stmt is BlockStmtAst block)
+        {
+            foreach (var s in block.Statements) CollectStmt(s, all, stmts);
+            return;
+        }
+
+        all.Add(stmt.Span);
+        stmts.Add(stmt.Span);
+
+        switch (stmt)
+        {
+            case LetStmtAst let:
+                CollectExpr(let.Initializer, all);
+                break;
+            case VarDeclStmtAst:
+            case RegionStmtAst:
+            case EndRegionStmtAst:
+                break;
+            case AssignmentStmtAst a:
+                CollectExpr(a.Target, all);
+                CollectExpr(a.Value, all);
+                break;
+            case CallStmtAst c:
+                CollectExpr(c.Call, all);
+                break;
+            case ReturnStmtAst r:
+                if (r.Value is not null) CollectExpr(r.Value, all);
+                break;
+            case IfStmtAst i:
+                CollectExpr(i.Condition, all);
+                CollectStmt(i.ThenBody, all, stmts);
+                foreach (var (cond, body) in i.ElseIfs)
+                {
+                    CollectExpr(cond, all);
+                    CollectStmt(body, all, stmts);
+                }
+                if (i.ElseBody is not null) CollectStmt(i.ElseBody, all, stmts);
+                break;
+            case WhileStmtAst w:
+                CollectExpr(w.Condition, all);
+                CollectStmt(w.Body, all, stmts);
+                break;
+            case ForStmtAst f:
+                CollectExpr(f.From, all);
+                CollectExpr(f.To, all);
+                CollectStmt(f.Body, all, stmts);
+                break;
+            case ForEachStmtAst fe:
+                CollectExpr(fe.In, all);
+                CollectStmt(fe.Body, all, stmts);
+                break;
+            case TryStmtAst t:
+                CollectStmt(t.TryBody, all, stmts);
+                CollectStmt(t.ExceptBody, all, stmts);
+                break;
+            case RaiseStmtAst ra:
+                if (ra.Value is not null) CollectExpr(ra.Value, all);
+                break;
+            case ExecuteStmtAst ex:
+                CollectExpr(ex.Arg, all);
+                break;
+            case WaitStmtAst ws:
+                CollectExpr(ws.Operand, all);
+                break;
+            case LabelStmtAst lbl:
+                if (lbl.Inner is not null) CollectStmt(lbl.Inner, all, stmts);
+                break;
+        }
+    }
+
+    private static void CollectExpr(ExprAst expr, List<SourceSpan> all)
+    {
+        all.Add(expr.Span);
+        switch (expr)
+        {
+            case MemberAccessExprAst m:
+                CollectExpr(m.Target, all);
+                break;
+            case IndexAccessExprAst ix:
+                CollectExpr(ix.Target, all);
+                CollectExpr(ix.Index, all);
+                break;
+            case CallExprAst c:
+                CollectExpr(c.Target, all);
+                foreach (var a in c.Arguments) if (a is not null) CollectExpr(a, all);
+                break;
+            case BinaryExprAst b:
+                CollectExpr(b.Left, all);
+                CollectExpr(b.Right, all);
+                break;
+            case UnaryExprAst u:
+                CollectExpr(u.Operand, all);
+                break;
+            case TernaryExprAst t:
+                CollectExpr(t.Condition, all);
+                CollectExpr(t.Then, all);
+                CollectExpr(t.Else, all);
+                break;
+            case NewExprAst n:
+                if (n.TypeExpr is not null) CollectExpr(n.TypeExpr, all);
+                foreach (var a in n.Arguments) if (a is not null) CollectExpr(a, all);
+                break;
+            case WaitExprAst w:
+                CollectExpr(w.Operand, all);
+                break;
+            case LambdaExprAst lam:
+                CollectExpr(lam.Body, all);
+                if (lam.BlockBody is not null) CollectStmt(lam.BlockBody, all, new HashSet<SourceSpan>());
+                break;
+        }
+    }
+}
