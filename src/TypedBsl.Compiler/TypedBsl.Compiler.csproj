@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Semantics\platform-functions.json" />
+    <EmbeddedResource Include="Semantics\platform-types.json" />
   </ItemGroup>
 
 </Project>

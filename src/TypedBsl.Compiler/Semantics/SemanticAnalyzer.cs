@@ -537,6 +537,15 @@ public sealed class SemanticAnalyzer
             return Type.Unknown;
         }
 
+        // Платформенные типы: свойства (Запрос.Текст, РезультатЗапроса.Пустой)
+        var platformName = NormalizeForPlatformLookup(target);
+        if (platformName is not null
+            && PlatformTypeRegistry.TryGet(platformName, out var pt)
+            && pt.Properties.TryGetValue(m.Member, out var propType))
+        {
+            return propType;
+        }
+
         if (target is not StructType st)
             return Type.Unknown;
 
@@ -682,6 +691,16 @@ public sealed class SemanticAnalyzer
                 foreach (var a in c.Arguments)
                     if (a is not null) TypeOf(a, scope);
                 return Type.Unknown;
+            }
+
+            // Платформенные типы (Запрос, Массив, Структура, ...) — после Record,
+            // до StructType-логики. Приоритет: реестр → StructType-fallback.
+            var platformName = NormalizeForPlatformLookup(objType);
+            if (platformName is not null
+                && PlatformTypeRegistry.TryGet(platformName, out var pt)
+                && pt.Methods.TryGetValue(m.Member, out var platformMethodType))
+            {
+                return CheckFunctionCallArgs(platformMethodType, c.Arguments, scope, c.Span);
             }
 
             var hasLambdaArg = HasLambdaArg(c);
@@ -1010,6 +1029,24 @@ public sealed class SemanticAnalyzer
         }
         return t;
     }
+
+    /// <summary>
+    /// Нормализация типа для lookup'а в <see cref="PlatformTypeRegistry"/>:
+    ///   ArrayType → "Массив"
+    ///   StructType → "Структура"
+    ///   NamedType(name) → name
+    ///   остальное (RecordType, TypeVarType, FunctionType, ...) → null
+    ///
+    /// RecordType намеренно не нормализуется: он обрабатывается раньше как
+    /// user-defined тип. TypeVarType уже раскрыт через ExpandBound в вызывающем коде.
+    /// </summary>
+    private static string? NormalizeForPlatformLookup(Type t) => t switch
+    {
+        ArrayType => "Массив",
+        StructType => "Структура",
+        NamedType nt => nt.QualifiedName,
+        _ => null,
+    };
 
     private Type TypeOfUnary(UnaryExprAst u, Scope scope)
     {
