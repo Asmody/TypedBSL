@@ -1,0 +1,133 @@
+# NOTICE
+
+TypedBSL
+Copyright (c) 2025-2026 Ilya Bushin
+
+This product includes software developed by third parties. This file documents
+the origin, licensing terms, and modifications of each component.
+
+================================================================================
+PRIMARY LICENSE
+================================================================================
+
+The TypedBSL compiler, CLI, and test suite:
+
+  src/TypedBsl.Compiler/
+  src/TypedBsl.Cli/
+  src/TypedBsl.Tests/
+
+are distributed under the MIT License. See LICENSE for the full text.
+
+================================================================================
+THIRD-PARTY COMPONENTS
+================================================================================
+
+--------------------------------------------------------------------------------
+1. bsl-parser — grammar files
+--------------------------------------------------------------------------------
+
+Files:
+
+  src/TypedBsl.Compiler/Grammar/BSLLexer.g4
+  src/TypedBsl.Compiler/Grammar/BSLParser.g4
+
+Copyright (c) 2018-2026
+  Alexey Sosnoviy <labotamy@gmail.com>
+  Nikita Fedkin <nixel2007@gmail.com>
+  Sergey Batanov <sergey.batanov@dmpas.ru>
+
+Original source: https://github.com/1c-syntax/bsl-parser
+Original license: LGPL-3.0-or-later
+License text: LICENSE.LGPL-3.0
+
+Modifications by TypedBSL (since 2026-11):
+
+  BSLLexer.g4:
+    - Added ELLIPSIS token (for spread operators in arrays and structures)
+    - Added LBRACE, RBRACE tokens (used for inline structures and record bodies)
+    - Added RECORD_KEYWORD token (for Record declarations)
+
+  BSLParser.g4:
+    - Added arrayLiteral, arrayElement rules (inline arrays with spread)
+    - Added structLiteral, structField rules (inline structures with spread)
+    - Added structTypeField, structTypeFieldList rules (structural type annotations)
+    - Added recordDeclaration rule (Record declarations)
+    - Added typeArgs, typeParams rules (generic parameters on functions)
+    - Extended typeExpr rule to support struct types and generic arguments
+    - Extended file rule to allow recordDeclaration at module top level
+
+The modified grammar files remain under the LGPL-3.0-or-later license, per the
+terms of the original. They are distributed as source (the .g4 files themselves),
+which satisfies the LGPL requirement of source availability. Compiled parser/lexer
+code generated from these files (via the ANTLR4 tool) is considered a derivative
+and is also subject to LGPL-3.0-or-later. Such generated code is kept in
+src/TypedBsl.Grammar/Generated/ and is not used by the MIT-licensed parts of
+TypedBSL — only by the grammar package itself.
+
+The rest of TypedBSL (compiler, CLI, tests) is MIT-licensed and is distributed
+as part of the same repository. This is not a "combined work" in the sense of
+LGPL-3.0 §4 in a way that requires relicensing the MIT parts: the MIT code
+links against the generated parser, which is LGPL, and the LGPL obligations
+apply only to the parser and grammar — not to the MIT code that uses it. This
+is the standard interpretation for libraries consumed by applications (LGPL §4
+"Combined Works"): the application remains under its own license, while the
+LGPL component retains its own.
+
+Users who wish to replace the modified grammar with the original bsl-parser can
+do so: the .g4 files are self-contained and the generated C# parser can be
+regenerated from either version.
+
+--------------------------------------------------------------------------------
+2. ANTLR4 C# Runtime
+--------------------------------------------------------------------------------
+
+Package: Antlr4.Runtime.Standard
+Version: see Directory.Packages.props
+License: BSD-3-Clause
+Copyright (c) 2012-2024 The ANTLR Project
+Source: https://github.com/antlr/antlr4
+
+Used by: src/TypedBsl.Grammar (generated parser/lexer depend on the ANTLR runtime).
+Full license text: https://github.com/antlr/antlr4/blob/master/LICENSE.txt
+
+--------------------------------------------------------------------------------
+3. Antlr4BuildTasks
+--------------------------------------------------------------------------------
+
+Package: Antlr4BuildTasks
+License: MIT
+Source: https://github.com/smourier/Antlr4BuildTasks
+
+Used at build time to run the ANTLR4 tool from MSBuild.
+
+--------------------------------------------------------------------------------
+4. .NET Runtime Libraries
+--------------------------------------------------------------------------------
+
+Packages: System.Text.Json, System.CommandLine (or equivalent)
+License: MIT
+Copyright (c) .NET Foundation and Contributors
+Source: https://github.com/dotnet/runtime
+
+Used by: src/TypedBsl.Cli, src/TypedBsl.Compiler.
+Full license text: https://github.com/dotnet/runtime/blob/main/LICENSE.TXT
+
+================================================================================
+TEST AND DEVELOPMENT DEPENDENCIES
+================================================================================
+
+The following are used only during development and are not distributed as
+part of TypedBSL binaries:
+
+  - xUnit (Apache-2.0)
+  - Microsoft.NET.Test.Sdk (MIT)
+  - coverlet (MIT)
+
+See each package's page on nuget.org for license details.
+
+================================================================================
+CONTACT
+================================================================================
+
+For licensing questions about TypedBSL itself: https://github.com/zerobig/TypedBSL/issues
+For licensing questions about bsl-parser: see the original repository.

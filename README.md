@@ -489,9 +489,14 @@ typedbsl --project typedbsl.json --out-dir <dir> [options]
 
 ## Лицензия
 
-Основной код — MIT. Грамматика (`BSLLexer.g4`, `BSLParser.g4`) — производная от
-[1c-syntax/bsl-parser](https://github.com/1c-syntax/bsl-parser), распространяется
-под LGPL-3.0-or-later.
+## Лицензия
+
+Основной код (компилятор, CLI, тесты) — MIT. См. [LICENSE](LICENSE).
+
+Грамматика BSL (`BSLLexer.g4`, `BSLParser.g4`) — производная от
+[bsl-parser](https://github.com/1c-syntax/bsl-parser), распространяется под
+LGPL-3.0-or-later. Полный перечень сторонних компонентов с лицензиями,
+описанием модификаций и пояснением про Combined Works — в [NOTICE](NOTICE).
 
 ## Вклад
 
