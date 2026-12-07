@@ -90,18 +90,24 @@ public class RecordContextTests
     }
 
     [Fact]
-    public void Unused_Record_Helper_Not_Emitted()
+    public void Unused_Record_Helper_Still_Emitted()
     {
+        // Helper генерится даже для неиспользуемых Record'ов, чтобы пользователь
+        // видел результат объявления без создания экземпляра. Мёртвый код —
+        // осознанный компромисс в пользу предсказуемости UX.
         var r = RunCode("""
-        Record Point(X: Число, Y: Число);
-        Record Unused(Z: Число);
-        &НаСервере
-        Функция Тест(): Point
-            Возврат Новый Point(1, 2);
-        КонецФункции
-        """, ModuleKind.Server);
+    Record Point(X: Число, Y: Число);
+    Record Unused(Z: Число);
+    &НаСервере
+    Функция Тест(): Point
+        Возврат Новый Point(1, 2);
+    КонецФункции
+    """, ModuleKind.Server);
         Assert.True(r.Success, string.Join("; ", r.Diagnostics));
-        Assert.DoesNotContain("__typedbsl_record_Unused", r.Code);
+
+        // Оба helper'а есть
+        Assert.Contains("__typedbsl_record_Point(X, Y)", r.Code);
+        Assert.Contains("__typedbsl_record_Unused(Z)", r.Code);
     }
 
     // ───────────── Client method calls blocked ─────────────

@@ -101,8 +101,16 @@ public sealed class BslCodeGenerator
 
         foreach (var record in module.RecordsOrEmpty)
         {
-            if (!_recordUsageContexts.TryGetValue(record.Name, out var contexts))
-                continue;
+            // Helper генерится для КАЖДОГО Record'а, даже неиспользуемого.
+            // Иначе в playground пользователь набирает `Record Вася(...)` и не видит
+            // результата, пока не создаст экземпляр. Непредсказуемо. Мёртвый код
+            // не критичен, DCE — отдельный проход в будущем.
+            //
+            // Контекст для неиспользуемого Record'а — module.DefaultContext
+            // (Server в форме, Server в ServerCommon, Client в Client-модуле).
+            var contexts = _recordUsageContexts.TryGetValue(record.Name, out var c)
+                ? c
+                : new HashSet<MethodContext> { module.DefaultContext };
             var qualifiedName = _recordQualifiedNames[record.Name];
             foreach (var ctx in contexts.OrderBy(x => x))
             {
