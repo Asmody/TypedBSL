@@ -418,10 +418,9 @@ public sealed class BslCodeGenerator
 
         var freeVars = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var name in CollectFreeVariables(lambda.Body, lambdaParamNames))
+        foreach (var name in FreeVarCollector.Collect(lambda.Body, lambdaParamNames, _globalNames))
         {
             if (IntrinsicRegistry.TryGet(name, out _)) continue;
-            if (_globalNames.Contains(name)) continue;
             if (seen.Add(name)) freeVars.Add(name);
         }
 
@@ -582,80 +581,6 @@ public sealed class BslCodeGenerator
                 break;
         }
         _helpers.Add(h.ToString());
-    }
-
-    private static IEnumerable<string> CollectFreeVariables(ExprAst expr, HashSet<string> bound)
-    {
-        switch (expr)
-        {
-            case IdentifierExprAst id:
-                if (!bound.Contains(id.Name)) yield return id.Name;
-                break;
-
-            case LambdaExprAst inner:
-                {
-                    var innerBound = new HashSet<string>(bound, StringComparer.OrdinalIgnoreCase);
-                    foreach (var p in inner.Params) innerBound.Add(p.Name);
-                    foreach (var n in CollectFreeVariables(inner.Body, innerBound)) yield return n;
-                    break;
-                }
-
-            case MemberAccessExprAst m:
-                // Cross-module helper: Модуль.__typedbsl_xxx — Модуль не переменная.
-                if (m.Target is IdentifierExprAst
-                    && m.Member.StartsWith("__typedbsl_", StringComparison.Ordinal))
-                    break;
-                foreach (var n in CollectFreeVariables(m.Target, bound)) yield return n;
-                break;
-
-            case IndexAccessExprAst ix:
-                foreach (var n in CollectFreeVariables(ix.Target, bound)) yield return n;
-                foreach (var n in CollectFreeVariables(ix.Index, bound)) yield return n;
-                break;
-
-            case CallExprAst c:
-                // Target в CallExprAst — имя функции (платформенной или
-                // user-defined), не переменная. Не обходим — иначе
-                // `Сообщить(x)` попадёт в captures.
-                //
-                // Ограничение: `Ф(x)` где `Ф` — свободная функциональная
-                // переменная не захватывается. Для inline-лямбд интринсиков
-                // это не критично: `Ф` не бывает в inline-позиции без capture,
-                // а escape-лямбды идут другим путём.
-                if (c.Target is not IdentifierExprAst)
-                    foreach (var n in CollectFreeVariables(c.Target, bound)) yield return n;
-                foreach (var a in c.Arguments)
-                    if (a is not null)
-                        foreach (var n in CollectFreeVariables(a, bound)) yield return n;
-                break;
-
-            case BinaryExprAst b:
-                foreach (var n in CollectFreeVariables(b.Left, bound)) yield return n;
-                foreach (var n in CollectFreeVariables(b.Right, bound)) yield return n;
-                break;
-
-            case UnaryExprAst u:
-                foreach (var n in CollectFreeVariables(u.Operand, bound)) yield return n;
-                break;
-
-            case TernaryExprAst t:
-                foreach (var n in CollectFreeVariables(t.Condition, bound)) yield return n;
-                foreach (var n in CollectFreeVariables(t.Then, bound)) yield return n;
-                foreach (var n in CollectFreeVariables(t.Else, bound)) yield return n;
-                break;
-
-            case NewExprAst nn:
-                if (nn.TypeExpr is not null)
-                    foreach (var n in CollectFreeVariables(nn.TypeExpr, bound)) yield return n;
-                foreach (var a in nn.Arguments)
-                    if (a is not null)
-                        foreach (var n in CollectFreeVariables(a, bound)) yield return n;
-                break;
-
-            case WaitExprAst w:
-                foreach (var n in CollectFreeVariables(w.Operand, bound)) yield return n;
-                break;
-        }
     }
 
     private void CollectRecordContexts(ModuleAst module)
