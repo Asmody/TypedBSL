@@ -86,8 +86,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: typedbsl-${{ matrix.rid }}
-          path: ./typedbsl-${RELEASE_TAG}-${{ matrix.rid }}.${{ matrix.archive }}
-
+          path: ./typedbsl-${{ env.RELEASE_TAG }}-${{ matrix.rid }}.${{ matrix.archive }}
+          if-no-files-found: error
+          
   create-release:
     needs: [build-cli]
     runs-on: ubuntu-latest
