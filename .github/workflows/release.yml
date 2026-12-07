@@ -9,12 +9,37 @@ on:
       tag:
         description: 'Tag to release (e.g., v0.1.0-beta)'
         required: true
+        type: string
+
+permissions:
+  contents: write
 
 env:
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-  
+
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check RELEASE_TAG is a tag, not a branch
+        run: |
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "::error::RELEASE_TAG is empty"
+            exit 1
+          fi
+          if [ "$RELEASE_TAG" = "main" ] || [ "$RELEASE_TAG" = "master" ]; then
+            echo "::error::RELEASE_TAG='$RELEASE_TAG' — looks like a branch name. "
+            echo "::error::Release must be triggered by a v* tag or workflow_dispatch with tag input."
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9] ]]; then
+            echo "::error::RELEASE_TAG='$RELEASE_TAG' — must start with 'v' followed by a version."
+            exit 1
+          fi
+          echo "Releasing $RELEASE_TAG"
+
   build-cli:
+    needs: validate
     strategy:
       matrix:
         include:
@@ -52,33 +77,51 @@ jobs:
         run: |
           cd ./dist/${{ matrix.rid }}
           if [ "${{ matrix.archive }}" = "zip" ]; then
-            7z a ../../typedbsl-${{ github.ref_name }}-${{ matrix.rid }}.zip *
+            7z a ../../typedbsl-${RELEASE_TAG}-${{ matrix.rid }}.zip *
           else
-            tar -czf ../../typedbsl-${{ github.ref_name }}-${{ matrix.rid }}.tar.gz *
+            tar -czf ../../typedbsl-${RELEASE_TAG}-${{ matrix.rid }}.tar.gz *
           fi
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: typedbsl-${{ matrix.rid }}
-          path: ./typedbsl-${{ github.ref_name }}-${{ matrix.rid }}.${{ matrix.archive }}
+          path: ./typedbsl-${RELEASE_TAG}-${{ matrix.rid }}.${{ matrix.archive }}
 
   create-release:
     needs: [build-cli]
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: ./artifacts
           merge-multiple: true
 
+      - name: Verify artifacts present
+        run: ls -la ./artifacts
+
+      - name: Determine release notes path
+        id: notes
+        run: |
+          BODY="docs/release-notes/${RELEASE_TAG}.md"
+          if [ -f "$BODY" ]; then
+            echo "path=$BODY" >> $GITHUB_OUTPUT
+            echo "found=true" >> $GITHUB_OUTPUT
+          else
+            echo "found=false" >> $GITHUB_OUTPUT
+          fi
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          name: TypedBSL ${{ env.RELEASE_TAG }}
           files: ./artifacts/*
-          generate_release_notes: false  # release notes берём из .md
-          body_path: ./docs/release-notes/${{ github.ref_name }}.md
-          prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'alpha') }}
+          generate_release_notes: false
+          body_path: ${{ steps.notes.outputs.path }}
+          prerelease: ${{ contains(env.RELEASE_TAG, 'beta') || contains(env.RELEASE_TAG, 'alpha') }}
+          token: ${{ secrets.GITHUB_TOKEN }}
