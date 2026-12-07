@@ -55,30 +55,6 @@ jobs:
           name: typedbsl-${{ matrix.rid }}
           path: ./typedbsl-${{ github.ref_name }}-${{ matrix.rid }}.${{ matrix.archive }}
 
-  publish-nuget:
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Pack Cli as global tool
-        run: >
-          dotnet pack src/TypedBsl.Cli/TypedBsl.Cli.csproj
-          -c Release
-          -o ./nupkg
-          -p:PackAsTool=true
-          -p:ToolCommandName=typedbsl
-
-      - name: Pack Compiler
-        run: dotnet pack src/TypedBsl.Compiler/TypedBsl.Compiler.csproj -c Release -o ./nupkg
-
-      - name: Push to NuGet
-        run: dotnet nuget push ./nupkg/*.nupkg --api-key ${{ secrets.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json
-
   create-release:
     needs: [build-cli, publish-nuget]
     runs-on: ubuntu-latest
