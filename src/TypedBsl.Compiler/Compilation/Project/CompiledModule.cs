@@ -1,0 +1,15 @@
+﻿namespace TypedBsl.Compiler.Compilation.Project;
+
+/// <summary>
+/// Готовый BSL-код одного модуля.
+///
+/// <see cref="RelativePath"/> — путь для записи в <c>--out-dir</c>.
+/// Для user-модулей — относительный путь исходника с заменой <c>.tbsl</c> → <c>.bsl</c>
+/// (например, <c>common/Коллекции.bsl</c>). Для runtime-модулей — <c>Name + ".bsl"</c>
+/// (плоско в корне вывода: <c>__typedbsl_runtime_server.bsl</c>).
+/// </summary>
+public sealed record CompiledModule(
+    string Name,
+    ModuleKind Kind,
+    string Code,
+    string RelativePath);

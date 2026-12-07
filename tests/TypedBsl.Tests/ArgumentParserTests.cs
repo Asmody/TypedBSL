@@ -1,0 +1,73 @@
+﻿using TypedBsl.Cli;
+using TypedBsl.Compiler.Compilation;
+using Xunit;
+
+public class ArgumentParserTests
+{
+    [Fact]
+    public void Space_Separated_Value_Works()
+    {
+        var r = ArgumentParser.Parse(new[] { "--module-type", "server-common", "f.tbsl" });
+        Assert.Null(r.Error);
+        Assert.Equal(ModuleKind.ServerCommon, r.ModuleKind);
+        Assert.Equal("f.tbsl", r.SourcePath);
+    }
+
+    [Fact]
+    public void Equals_Separated_Value_Works()
+    {
+        var r = ArgumentParser.Parse(new[] { "--module-type=server-common", "f.tbsl" });
+        Assert.Null(r.Error);
+        Assert.Equal(ModuleKind.ServerCommon, r.ModuleKind);
+        Assert.Equal("f.tbsl", r.SourcePath);
+    }
+
+    [Fact]
+    public void Equals_Form_For_Out_Works()
+    {
+        var r = ArgumentParser.Parse(new[] { "f.tbsl", "--out=out.bsl" });
+        Assert.Null(r.Error);
+        Assert.Equal("out.bsl", r.OutputPath);
+    }
+
+    [Fact]
+    public void Multiple_Positional_Is_Error()
+    {
+        // ровно тот баг: `module-type=form` без `--` попадало в positional
+        var r = ArgumentParser.Parse(new[] { "module-type=form", "f.tbsl" });
+        Assert.NotNull(r.Error);
+        Assert.Contains("Multiple positional", r.Error);
+    }
+
+    [Fact]
+    public void Positional_With_Equals_Gives_Hint()
+    {
+        var r = ArgumentParser.Parse(new[] { "module-type=form" });
+        Assert.Null(r.Error);
+        Assert.Equal("module-type=form", r.SourcePath);
+        Assert.Contains(r.Warnings, w => w.Contains("Did you mean a flag"));
+    }
+
+    [Fact]
+    public void No_Directives_Parsed()
+    {
+        var r = ArgumentParser.Parse(new[] { "--no-directives", "f.tbsl" });
+        Assert.Null(r.Error);
+        Assert.True(r.NoDirectives);
+    }
+
+    [Fact]
+    public void Version_Flag()
+    {
+        var r = ArgumentParser.Parse(new[] { "--version" });
+        Assert.True(r.ShowVersion);
+    }
+
+    [Fact]
+    public void Unknown_Flag_Is_Error()
+    {
+        var r = ArgumentParser.Parse(new[] { "--unknown" });
+        Assert.NotNull(r.Error);
+        Assert.Contains("Unknown flag", r.Error);
+    }
+}

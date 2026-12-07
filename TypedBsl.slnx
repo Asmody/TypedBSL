@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TypedBsl.Cli/TypedBsl.Cli.csproj" />
+    <Project Path="src/TypedBsl.Compiler/TypedBsl.Compiler.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TypedBsl.Tests/TypedBsl.Tests.csproj" />
+  </Folder>
+</Solution>

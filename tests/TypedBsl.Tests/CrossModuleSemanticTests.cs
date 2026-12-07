@@ -1,0 +1,295 @@
+﻿using TypedBsl.Compiler;
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Compilation;
+using TypedBsl.Compiler.Compilation.Project;
+using TypedBsl.Compiler.Semantics;
+using Xunit;
+
+public class CrossModuleSemanticTests
+{
+    private static (ProjectContext Ctx, Dictionary<string, ModuleAst> Asts) MakeProject(
+        (string Name, string Source, string[] Usings)[] modules, bool strict = true)
+    {
+        var ctx = new ProjectContext(strict, "/tmp/irrelevant");
+        var asts = new Dictionary<string, ModuleAst>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var m in modules)
+        {
+            var parse = new BslParserService().Parse(m.Source);
+            Assert.True(parse.Success, string.Join("; ", parse.Errors));
+            var ast = new AstBuilder().Build(parse.Tree) with { ModuleName = m.Name };
+            var info = new ModuleInfo(
+                Name: m.Name,
+                FilePath: "/tmp/" + m.Name + ".tbsl",
+                Kind: ModuleKind.Server,
+                Ast: ast,
+                Usings: m.Usings);
+            ctx.AddModule(info);
+            asts[m.Name] = ast;
+        }
+
+        ctx.SetSymbols(ProjectSymbolTable.Build(ctx));
+        return (ctx, asts);
+    }
+
+    private static IReadOnlyList<Diagnostic> Analyze(
+        ProjectContext ctx, ModuleAst ast, bool strict = true)
+        => new SemanticAnalyzer(strict, ctx).Analyze(ast);
+
+    // ───────────── Positive ─────────────
+
+    [Fact]
+    public void Cross_Module_Qualified_Call_Resolves()
+    {
+        var (ctx, asts) = MakeProject(new[]
+        {
+            ("A", "Функция Удвоить(X: Число): Число Экспорт Возврат X * 2; КонецФункции",
+                Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            Функция Тест(): Число
+                Перем R: Число;
+                R = A.Удвоить(5);
+                Возврат R;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Empty(Analyze(ctx, asts["B"]));
+    }
+
+    [Fact]
+    public void Cross_Module_Unqualified_Call_Resolves()
+    {
+        var (ctx, asts) = MakeProject(new[]
+        {
+            ("A", "Функция Удвоить(X: Число): Число Экспорт Возврат X * 2; КонецФункции",
+                Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            Функция Тест(): Число
+                Перем R: Число;
+                R = Удвоить(5);
+                Возврат R;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Empty(Analyze(ctx, asts["B"]));
+    }
+
+    [Fact]
+    public void Cross_Module_Type_Is_Checked()
+    {
+        // A.Удвоить ожидает Число, передаём Строку — должно ловиться
+        var (ctx, asts) = MakeProject(new[]
+        {
+            ("A", "Функция Удвоить(X: Число): Число Экспорт Возврат X * 2; КонецФункции",
+                Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            Функция Тест(): Число
+                Перем R: Число;
+                R = A.Удвоить("hi");
+                Возврат R;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Contains(Analyze(ctx, asts["B"]),
+            d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void Cross_Module_Generic_Return_Is_Inferred()
+    {
+        // Коллекции.Первый<T>(Arr: Массив<T>): T
+        var (ctx, asts) = MakeProject(new[]
+        {
+            ("Коллекции", """
+            Функция Первый<T>(Arr: Массив<T>): T Экспорт
+                Возврат Arr[0];
+            КонецФункции
+            """, Array.Empty<string>()),
+            ("Тест", """
+            #Использовать "Коллекции"
+            Функция Т(): Число
+                Перем R: Число;
+                R = Коллекции.Первый([1, 2, 3]);
+                Возврат R;
+            КонецФункции
+            """, new[] { "Коллекции" }),
+        });
+
+        Assert.Empty(Analyze(ctx, asts["Тест"]));
+    }
+
+    // ───────────── Negative ─────────────
+
+    [Fact]
+    public void Cross_Module_NonExported_Is_Error()
+    {
+        var (ctx, asts) = MakeProject(new[]
+        {
+            ("A", "Функция Секрет(): Число Возврат 42; КонецФункции", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            Функция Тест(): Число
+                Перем R: Число;
+                R = A.Секрет();
+                Возврат R;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Contains(Analyze(ctx, asts["B"]),
+            d => d.Message.Contains("is not exported"));
+    }
+
+    [Fact]
+    public void Cross_Module_HoF_With_Lambda_Is_Error()
+    {
+        var (ctx, asts) = MakeProject(new[]
+        {
+            ("A", """
+            Функция Применить(Ф: (Число) => Число, X: Число): Число Экспорт
+                Возврат Ф(X);
+            КонецФункции
+            """, Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            Функция Тест(): Число
+                Перем R: Число;
+                R = A.Применить(x => x * 2, 5);
+                Возврат R;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Contains(Analyze(ctx, asts["B"]),
+            d => d.Message.Contains("Cross-module HoF"));
+    }
+
+    [Fact]
+    public void Ambiguous_Imports_Is_Error()
+    {
+        var (ctx, asts) = MakeProject(new[]
+        {
+            ("A", "Функция F(): Число Экспорт Возврат 1; КонецФункции", Array.Empty<string>()),
+            ("B", "Функция F(): Число Экспорт Возврат 2; КонецФункции", Array.Empty<string>()),
+            ("C", """
+            #Использовать "A"
+            #Использовать "B"
+            Функция Тест(): Число
+                Перем R: Число;
+                R = F();
+                Возврат R;
+            КонецФункции
+            """, new[] { "A", "B" }),
+        });
+
+        Assert.Contains(Analyze(ctx, asts["C"]),
+            d => d.Message.Contains("Ambiguous reference"));
+    }
+
+    [Fact]
+    public void Not_Imported_Module_Not_Resolved()
+    {
+        // B не импортирует A, но зовёт A.Удвоить — сейчас это пойдёт в
+        // "метод на объекте Unknown" и даст warning (cross-module HoF без lambda — нет).
+        var (ctx, asts) = MakeProject(new[]
+        {
+            ("A", "Функция Удвоить(X: Число): Число Экспорт Возврат X * 2; КонецФункции",
+                Array.Empty<string>()),
+            ("B", """
+            Функция Тест(): Число
+                Перем R: Число;
+                R = A.Удвоить(5);
+                Возврат R;
+            КонецФункции
+            """, Array.Empty<string>()),
+        });
+
+        // Модуль A не импортирован — резолвинг не срабатывает.
+        // Никакой ошибки — BSL допускает A.Удвоить() (модуль доступен в runtime),
+        // просто тип возврата Unknown.
+        var diags = Analyze(ctx, asts["B"]);
+        Assert.DoesNotContain(diags, d => d.Message.Contains("Cross-module HoF"));
+    }
+
+    // ───────────── Shadowing ─────────────
+
+    [Fact]
+    public void Local_Function_Shadows_Import()
+    {
+        var (ctx, asts) = MakeProject(new[]
+        {
+            ("A", "Функция F(): Число Экспорт Возврат 1; КонецФункции", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            Функция F(): Число
+                Возврат 99;
+            КонецФункции
+            Функция Тест(): Число
+                Перем R: Число;
+                R = F();
+                Возврат R;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Empty(Analyze(ctx, asts["B"]));
+    }
+
+    [Fact]
+    public void Local_Var_Shadows_Module_Import()
+    {
+        // Перем Коллекции — переменная, а не модуль. Резолвинг не должен её тронуть.
+        // NamedType("Структура") — динамика, компилятор не проверяет методы.
+        // Проверяем только то, что call НЕ ушёл в cross-module ветку.
+        var (ctx, asts) = MakeProject(new[]
+        {
+        ("Коллекции", "Функция Первый(): Число Экспорт Возврат 1; КонецФункции",
+            Array.Empty<string>()),
+        ("B", """
+        #Использовать "Коллекции"
+        Функция Тест(): Число
+            Перем Коллекции: Структура;
+            Перем R: Число;
+            R = Коллекции.Первый();
+            Возврат R;
+        КонецФункции
+        """, new[] { "Коллекции" }),
+    });
+
+        var diags = Analyze(ctx, asts["B"]);
+        // Не пошло в cross-module ветку
+        Assert.DoesNotContain(diags, d => d.Message.Contains("is not exported"));
+        // Не разрешилось как импорт (нет ошибки Ambiguous / Unresolved)
+        Assert.DoesNotContain(diags, d => d.Message.Contains("Ambiguous"));
+    }
+
+    [Fact]
+    public void Local_Inline_Struct_Var_Shadows_Module_Import()
+    {
+        // Инлайн-структурный тип → StructType{X: Число}, у которого нет поля Первый
+        var (ctx, asts) = MakeProject(new[]
+        {
+        ("Коллекции", "Функция Первый(): Число Экспорт Возврат 1; КонецФункции",
+            Array.Empty<string>()),
+        ("B", """
+        #Использовать "Коллекции"
+        Функция Тест(): Число
+            Перем Коллекции: {X: Число};
+            Перем R: Число;
+            R = Коллекции.Первый();
+            Возврат R;
+        КонецФункции
+        """, new[] { "Коллекции" }),
+    });
+
+        var diags = Analyze(ctx, asts["B"]);
+        Assert.Contains(diags, d => d.Message.Contains("не имеет метода 'Первый'"));
+        Assert.DoesNotContain(diags, d => d.Message.Contains("is not exported"));
+    }
+}

@@ -1,0 +1,76 @@
+## Текущий backlog
+
+### P1 — важно для beta, не блокер
+
+| # | Пункт | Комментарий |
+|---|---|---|
+| P1-1 | **Bounds generics** `<T: Число>` | Снимает `T + 1` в generic-телах |
+| P1-2 | **Комментарии (leading)** | Для code review |
+| P1-3 | **`ProjectSymbolTable` — self-recursive методы** | `A.M().M()` — второй `.M()` не работает |
+| P1-4 | **Cross-module Records в полях других Records** | `Record Container(Inner: Point) Экспорт` в A — `Inner: NamedType("Point")` |
+| P1-5 | **Qualified type names в аннотациях** `Перем P: A.Point` | Сейчас только unqualified через `#Использовать` |
+
+### P2 — после beta
+
+| # | Пункт | Комментарий |
+|---|---|---|
+| P2-1 | **Union-типы** `T \| U` | Для polymorphism, ADT, `Result<T>` |
+| P2-2 | **Pattern matching** | `match` / exhaustive checking |
+| P2-3 | **`Соответствие<K, V>`** + overload интринсиков | Стандартный контейнер |
+| P2-4 | **Client-context record methods** | Fixpoint по контекстам, per-context helpers |
+| P2-5 | **Cross-module field-functions** | `H.F(args)` где H из другого модуля |
+| P2-6 | **Spread сохраняет nominal identity** | `{...p, Z: 3}` где `p: Record` — компилятор теряет nominal |
+| P2-7 | **Методы платформенных объектов** (`Массив.Добавить`) | Требует справочник типов |
+| P2-8 | **`ТаблицаЗначений` + overload** | Аналогично `Соответствие` |
+| P2-9 | **`Alias` (structural + functional)** | Отложен — `Record` покрывает, Alias нужен только для `(Структура) => Массив<Строка>` |
+| P2-10 | **`Record` с generic-полями** | `Record Pair<T>(First: T, Second: T)` |
+
+### P3 — v1.x или «если понадобится»
+
+| # | Пункт | Комментарий |
+|---|---|---|
+| P3-1 | **`Ждать` вне `Асинх`** — валидация | Парсер не ловит, runtime падает молча |
+| P3-2 | **Async lambdas** | `асинх x => { ... }` с `Ждать` |
+| P3-3 | **Records в `&НаСервереБезКонтекста`** — методы | Конструкторы работают, методы — нет |
+| P3-4 | **`--module-type=command`** | Модули команд |
+| P3-5 | **Явный return type в лямбде** `(x: T): R => ...` | Сейчас контекстный вывод |
+| P3-6 | **Generic methods в Records** | `<T>` на методе |
+| P3-7 | **Default-значения полей Record** | `Record Point(X: Число = 0)` |
+| P3-8 | **Void-методы Record** (`Процедура`) | Сейчас только `Функция` |
+| P3-9 | **Bilingual platform functions** (`StrLen`) | Только русские имена |
+| P3-10 | **`ЭтоТипЗнч(p, A.Point)`** — qualified identifier | Сейчас только литерал или unqualified через `#Использовать` |
+| P3-12 | **Alias generic** `Alias Pair<T>` | Только после unions |
+
+### P4 — долги и housekeeping
+
+| # | Пункт | Комментарий |
+|---|---|---|
+| P4-1 | **Унификация free-vars** (4 копии в `Defunctionalizer`, `LambdaMaterializer`, `BslCodeGenerator`) | `Semantics/FreeVarCollector.cs` — один файл вместо трёх |
+| P4-2 | **Унификация `Walk`/`WalkStmt`/`CollectFreeVars`** | То же, ~400 строк в одном файле |
+| P4-3 | **Унификация `ResolveTypeRef`** (`SemanticAnalyzer`, `ResolveTypeRefWithRecords`, `ProjectSymbolTable.Build`) | Три копии логики «резолвинг TypeRef с records» |
+| P4-4 | **Формат диагностик** — смешаны русский/английский | Унифицировать: детали по-английски, подсказки по-русски |
+| P4-5 | **`IntrinsicInlinePositions`** — синхронизация таблицы в `EscapeAnalysis` + `Defunctionalizer` | В `IntrinsicRegistry` — рядом с регистрацией |
+| P4-6 | **`--preserve-parens`** — опция сохранять пользовательские скобки | Обсуждаемо, сейчас дропаются |
+| P4-7 | **`CompiledModule` в тестах** — проверить, что все `new CompiledModule(...)` используют 4 аргумента | После добавления `RelativePath` |
+| P4-8 | **`SemanticRecheck`** — переосмыслить или удалить | False positives на lowered AST, `CreateWithRecheck()` только |
+| P4-9 | **`Новый Массив` + `Добавить(X)` → `ArrayType(X)`** — flow analysis | Сейчас `NamedType("Массив")` |
+| P4-10 | **Валидация `platform-functions.json` в CI** | Тест на каждое `return`/`params` |
+| P4-11 | **Список зарезервированных слов** в README | `Raise`, `Function`, `If`, ... — для пользователей |
+
+### P5 — финальная цепочка
+
+| # | Пункт | Комментарий |
+|---|---|---|
+| P5-1 | **Span hygiene** | `BuildSpecialization` → `call.Span`, `__cap_N` → span захвата |
+| P5-2 | **Source map** (TBSL ↔ BSL ↔ runtime) | По образцу TS |
+| P5-3 | **DAP (debug adapter) поверх 1С** | VS Code ↔ DAP ↔ 1С |
+| P5-4 | **VS Code extension** (подсветка + отладка) | TextMate grammar для `.tbsl` + DAP клиент |
+
+### P6 — опциональное, не блокер
+
+| # | Пункт | Комментарий |
+|---|---|---|
+| P6-1 | **Iterable protocol** | `IEnumerable`-подобный, для `ТаблицаЗначений`/`РезультатЗапроса`/`Соответствие` |
+| P6-2 | **DCE** — удаление мёртвых runtime-версий HoF | оптимизация |
+| P6-3 | **Alias-анализ лямбд** — extension INLINE | оптимизация |
+| P6-4 | **Chain-if → tree в диспетчере** | O(N) → O(log N) |

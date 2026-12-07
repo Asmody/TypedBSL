@@ -1,0 +1,163 @@
+﻿using TypedBsl.Compiler;
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Codegen;
+using TypedBsl.Compiler.Compilation;
+using TypedBsl.Compiler.Semantics;
+using Xunit;
+
+public class RecordContextTests
+{
+    private static CodegenResult RunCode(string source, ModuleKind kind = ModuleKind.Server, bool strict = true)
+    {
+        var parse = new BslParserService().Parse(source);
+        Assert.True(parse.Success, string.Join("; ", parse.Errors));
+        var module = new AstBuilder().Build(parse.Tree);
+        var pipeline = CompilationPipeline.CreateDefault()
+            .Run(module, isStrict: strict, moduleKind: kind);
+        if (pipeline.HasErrors)
+            return new CodegenResult("", pipeline.Diagnostics);
+        var cg = new BslCodeGenerator().Generate(
+            pipeline.FinalModule, emitDirectives: kind.EmitsDirectives());
+        return new CodegenResult(cg.Code,
+            pipeline.Diagnostics.Concat(cg.Diagnostics).ToList());
+    }
+
+    private static IReadOnlyList<Diagnostic> Analyze(string source, ModuleKind kind = ModuleKind.Server, bool strict = true)
+    {
+        var parse = new BslParserService().Parse(source);
+        Assert.True(parse.Success, string.Join("; ", parse.Errors));
+        var module = new AstBuilder().Build(parse.Tree);
+        return CompilationPipeline.CreateDefault()
+            .Run(module, isStrict: strict, moduleKind: kind).Diagnostics;
+    }
+
+    private static string N(string s) => s.Replace("\r\n", "\n");
+
+    // ───────────── Constructor per-context ─────────────
+
+    [Fact]
+    public void Server_Record_Helper_Only()
+    {
+        var r = RunCode("""
+        Record Point(X: Число, Y: Число);
+        &НаСервере
+        Функция Тест(): Point
+            Возврат Новый Point(1, 2);
+        КонецФункции
+        """, ModuleKind.Server);
+        Assert.True(r.Success, string.Join("; ", r.Diagnostics));
+        var code = N(r.Code);
+        Assert.Contains("&НаСервере\nФункция __typedbsl_record_Point(X, Y)", code);
+        Assert.DoesNotContain("__typedbsl_record_Point_client", code);
+    }
+
+    [Fact]
+    public void Client_Record_Helper_Has_AtClient()
+    {
+        var r = RunCode("""
+        Record Point(X: Число, Y: Число);
+        &НаКлиенте
+        Функция Тест(): Point
+            Возврат Новый Point(1, 2);
+        КонецФункции
+        """, ModuleKind.Server);
+        Assert.True(r.Success, string.Join("; ", r.Diagnostics));
+        var code = N(r.Code);
+        Assert.Contains("&НаКлиенте\nФункция __typedbsl_record_Point_client(X, Y)", code);
+        Assert.Contains("Возврат __typedbsl_record_Point_client(1, 2);", code);
+    }
+
+    [Fact]
+    public void Both_Contexts_Two_Helpers()
+    {
+        var r = RunCode("""
+        Record Point(X: Число, Y: Число);
+        &НаСервере
+        Функция С(): Point
+            Возврат Новый Point(1, 2);
+        КонецФункции
+        &НаКлиенте
+        Функция К(): Point
+            Возврат Новый Point(3, 4);
+        КонецФункции
+        """, ModuleKind.Server);
+        Assert.True(r.Success, string.Join("; ", r.Diagnostics));
+        var code = N(r.Code);
+        Assert.Contains("Функция __typedbsl_record_Point(X, Y)", code);
+        Assert.Contains("Функция __typedbsl_record_Point_client(X, Y)", code);
+        Assert.Contains("Возврат __typedbsl_record_Point(1, 2);", code);
+        Assert.Contains("Возврат __typedbsl_record_Point_client(3, 4);", code);
+    }
+
+    [Fact]
+    public void Unused_Record_Helper_Not_Emitted()
+    {
+        var r = RunCode("""
+        Record Point(X: Число, Y: Число);
+        Record Unused(Z: Число);
+        &НаСервере
+        Функция Тест(): Point
+            Возврат Новый Point(1, 2);
+        КонецФункции
+        """, ModuleKind.Server);
+        Assert.True(r.Success, string.Join("; ", r.Diagnostics));
+        Assert.DoesNotContain("__typedbsl_record_Unused", r.Code);
+    }
+
+    // ───────────── Client method calls blocked ─────────────
+
+    [Fact]
+    public void Client_Method_Call_Is_Error()
+    {
+        var diags = Analyze("""
+        Record Point(X: Число, Y: Число) {
+            Функция Sum(): Число
+                Возврат this.X + this.Y;
+            КонецФункции
+        }
+
+        &НаКлиенте
+        Функция Тест(): Число
+            P = Новый Point(1, 2);
+            Возврат P.Sum();
+        КонецФункции
+        """, ModuleKind.Server);
+        Assert.Contains(diags, d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("Record methods are not supported in client context"));
+    }
+
+    [Fact]
+    public void Server_Method_Call_Works()
+    {
+        var r = RunCode("""
+        Record Point(X: Число, Y: Число) {
+            Функция Sum(): Число
+                Возврат this.X + this.Y;
+            КонецФункции
+        }
+
+        &НаСервере
+        Функция Тест(): Число
+            P = Новый Point(1, 2);
+            Возврат P.Sum();
+        КонецФункции
+        """, ModuleKind.Server);
+        Assert.True(r.Success, string.Join("; ", r.Diagnostics));
+    }
+
+    // ───────────── Reserved names ─────────────
+
+    [Fact]
+    public void User_Function_Named_Invoke_Is_Error()
+    {
+        var diags = Analyze("""
+        Функция __typedbsl_invoke(X: Число): Число
+            Возврат X;
+        КонецФункции
+        """);
+        Assert.Contains(diags, d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("reserved by the compiler"));
+    }
+}

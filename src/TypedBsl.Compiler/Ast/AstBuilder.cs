@@ -1,0 +1,855 @@
+using Antlr4.Runtime;
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Semantics;
+
+namespace TypedBsl.Compiler;
+
+public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
+{
+    public List<ParseError> Errors { get; } = new();
+
+    public ModuleAst Build(BSLParser.FileContext tree)
+    {
+        if (Visit(tree) is ModuleAst m) return m;
+        throw new InvalidOperationException("AST builder did not produce a ModuleAst from file root.");
+    }
+
+    // ───────────── declarations ─────────────
+
+    public override AstNode? VisitFile(BSLParser.FileContext context)
+    {
+        var span = SpanOf(context);
+        var vars = new List<VarDeclAst>();
+        if (context.moduleVars() is { } mv)
+            foreach (var mvItem in mv.moduleVar())
+                foreach (var decl in mvItem.moduleVarsList().moduleVarDeclaration())
+                    if (Visit(decl) is VarDeclAst v) vars.Add(v);
+
+        var records = new List<RecordDeclAst>();
+        foreach (var rd in context.recordDeclaration())
+            if (Visit(rd) is RecordDeclAst r) records.Add(r);
+
+        var funcs = new List<FuncDeclAst>();
+        if (context.subs() is { } subs)
+            foreach (var sub in subs.sub())
+                if (Visit(sub) is FuncDeclAst f) funcs.Add(f);
+
+        var stmts = new List<StmtAst>();
+        if (context.fileCodeBlockBeforeSub() is { } pre
+            && Visit(pre) is BlockStmtAst preBlock)
+            stmts.AddRange(preBlock.Statements);
+        if (context.fileCodeBlock() is { } fcb
+            && Visit(fcb) is BlockStmtAst endBlock)
+            stmts.AddRange(endBlock.Statements);
+
+        var usings = new List<string>();
+        if (context.moduleAnnotations() is { } ma)
+        {
+            foreach (var use in ma.use())
+            {
+                var usedLib = use.usedLib();
+                var name = usedLib.PREPROC_STRING()?.GetText()?.Trim('"')
+                        ?? usedLib.PREPROC_IDENTIFIER()?.GetText();
+                if (!string.IsNullOrEmpty(name)) usings.Add(name);
+            }
+        }
+
+        var body = new BlockStmtAst(span, stmts);
+        return new ModuleAst(
+            span, vars, funcs, body,
+            Usings: usings.Count > 0 ? usings : null,
+            Records: records.Count > 0 ? records : null);
+    }
+
+    public override AstNode? VisitModuleVarDeclaration(BSLParser.ModuleVarDeclarationContext context)
+    {
+        var name = context.var_name().GetText();
+        var type = context.typeExpr() is { } te ? Visit(te) as TypeRef : null;
+        var isExport = context.EXPORT_KEYWORD() is not null;
+        return new VarDeclAst(SpanOf(context), name, type, isExport);
+    }
+
+    public override AstNode? VisitSubVarDeclaration(BSLParser.SubVarDeclarationContext context)
+    {
+        var name = context.var_name().GetText();
+        var type = context.typeExpr() is { } te ? Visit(te) as TypeRef : null;
+        return new VarDeclAst(SpanOf(context), name, type, IsExport: false);
+    }
+
+    public override AstNode? VisitParam(BSLParser.ParamContext context)
+    {
+        var name = context.IDENTIFIER().GetText();
+        var type = context.typeExpr() is { } te ? Visit(te) as TypeRef : null;
+        var dflt = context.defaultValue()?.constValue() is { } cv ? Visit(cv) as ExprAst : null;
+        var byVal = context.VAL_KEYWORD() is not null;
+        return new ParamAst(SpanOf(context), name, type, dflt, byVal);
+    }
+
+    public override AstNode? VisitProcedure(BSLParser.ProcedureContext context)
+        => BuildFuncDecl(context, context.procDeclaration(), null, context.subCodeBlock(), isFunction: false);
+
+    public override AstNode? VisitFunction(BSLParser.FunctionContext context)
+        => BuildFuncDecl(context, null, context.funcDeclaration(), context.subCodeBlock(), isFunction: true);
+
+    public override AstNode? VisitRecordDeclaration(BSLParser.RecordDeclarationContext context)
+    {
+        var span = SpanOf(context);
+        var name = context.IDENTIFIER().GetText();
+        var isExport = context.EXPORT_KEYWORD() is not null;
+
+        var fields = new List<ParamAst>();
+        if (context.paramList() is { } pl)
+            foreach (var p in pl.param())
+                if (Visit(p) is ParamAst pa) fields.Add(pa);
+
+        var methods = new List<FuncDeclAst>();
+        foreach (var fn in context.function())
+            if (Visit(fn) is FuncDeclAst m) methods.Add(m);
+
+        return new RecordDeclAst(
+            span, name, fields,
+            Methods: methods.Count > 0 ? methods : null,
+            IsExport: isExport);
+    }
+
+    private FuncDeclAst BuildFuncDecl(
+        ParserRuleContext spanCtx,
+        BSLParser.ProcDeclarationContext? proc,
+        BSLParser.FuncDeclarationContext? func,
+        BSLParser.SubCodeBlockContext? body,
+        bool isFunction)
+    {
+        var span = SpanOf(spanCtx);
+        var name = (proc?.subName() ?? func?.subName())!.GetText();
+        var paramList = proc?.paramList() ?? func?.paramList();
+        var parameters = paramList is not null ? CollectParams(paramList) : Array.Empty<ParamAst>();
+        var returnType = func?.typeExpr() is { } rt ? Visit(rt) as TypeRef : null;
+        var isExport = proc?.EXPORT_KEYWORD() is not null || func?.EXPORT_KEYWORD() is not null;
+        var isAsync = proc?.ASYNC_KEYWORD() is not null || func?.ASYNC_KEYWORD() is not null;
+
+        var directives = new List<string>();
+        if (proc?.compilerDirective() is { } pds) foreach (var d in pds) directives.Add(d.GetText());
+        if (func?.compilerDirective() is { } fds) foreach (var d in fds) directives.Add(d.GetText());
+        // &Перед/&После/&Вместо/&ИзменениеИКонтроль — тоже в CompilerDirectives
+        if (proc?.annotation() is { } pas) foreach (var d in pas) directives.Add(d.GetText());
+        if (func?.annotation() is { } fas) foreach (var d in fas) directives.Add(d.GetText());
+
+        // generic params
+        var genericParams = new List<string>();
+        if (proc?.typeParams() is { } ptp)
+            foreach (var id in ptp.IDENTIFIER()) genericParams.Add(id.GetText());
+        if (func?.typeParams() is { } ftp)
+            foreach (var id in ftp.IDENTIFIER()) genericParams.Add(id.GetText());
+
+
+        // ─── Парсим Context из директив ───
+        var context = MethodContext.Unknown;
+        foreach (var d in directives)
+        {
+            var parsed = ParseContext(d);
+            if (parsed != MethodContext.Unknown)
+            {
+                context = parsed;
+                break;
+            }
+        }
+
+        var localVars = new List<VarDeclAst>();
+        if (body?.subVars() is { } sv)
+            foreach (var s in sv.subVar())
+                foreach (var d in s.subVarsList().subVarDeclaration())
+                    if (Visit(d) is VarDeclAst v) localVars.Add(v);
+
+        var codeBlock = body?.codeBlock() is { } cb && Visit(cb) is BlockStmtAst b ? b
+            : new BlockStmtAst(span, Array.Empty<StmtAst>());
+
+        return new FuncDeclAst(
+            span, name, parameters, localVars, returnType, codeBlock,
+            isFunction, isExport, isAsync, directives,
+            Context: context,
+            GenericParams: genericParams.Count > 0 ? genericParams : null);
+    }
+
+    private IReadOnlyList<ParamAst> CollectParams(BSLParser.ParamListContext paramList)
+    {
+        var result = new List<ParamAst>();
+        foreach (var p in paramList.param())
+            if (Visit(p) is ParamAst pa) result.Add(pa);
+        return result;
+    }
+
+    // ───────────── statements ─────────────
+
+    public override AstNode? VisitCodeBlock(BSLParser.CodeBlockContext context)
+    {
+        var stmts = new List<StmtAst>();
+        foreach (var s in context.statement())
+            if (Visit(s) is StmtAst st) stmts.Add(st);
+        return new BlockStmtAst(SpanOf(context), stmts);
+    }
+
+    public override AstNode? VisitStatement(BSLParser.StatementContext context)
+    {
+        if (context.letStatement() is { } ls) return Visit(ls);
+
+        if (context.label() is { } lbl)
+        {
+            StmtAst? inner = null;
+            if (context.assignment() is { } a) inner = Visit(a) as StmtAst;
+            else if (context.callStatement() is { } c) inner = Visit(c) as StmtAst;
+            else if (context.waitStatement() is { } w) inner = Visit(w) as StmtAst;
+            else if (context.compoundStatement() is { } cs) inner = Visit(cs) as StmtAst;
+            // preprocessor — пропускаем, не входит в MVP
+            return new LabelStmtAst(SpanOf(context), lbl.labelName().GetText(), inner);
+        }
+        if (context.assignment() is { } a2) return Visit(a2);
+        if (context.callStatement() is { } c2) return Visit(c2);
+        if (context.waitStatement() is { } w2) return Visit(w2);
+        if (context.compoundStatement() is { } cs2) return Visit(cs2);
+        return null;
+    }
+
+    public override AstNode? VisitAssignment(BSLParser.AssignmentContext context)
+    {
+        var target = Visit(context.lValue()) as ExprAst;
+        var value = Visit(context.expression()) as ExprAst;
+        if (target is null || value is null) return null;
+        return new AssignmentStmtAst(SpanOf(context), target, value);
+    }
+
+    public override AstNode? VisitLetStatement(BSLParser.LetStatementContext context)
+    {
+        var span = SpanOf(context);
+        var name = context.IDENTIFIER().GetText();
+        var type = Visit(context.typeExpr()) as TypeRef;
+        var init = Visit(context.expression()) as ExprAst;
+        if (type is null || init is null) return null;
+        return new LetStmtAst(span, name, type, init);
+    }
+
+    public override AstNode? VisitCallStatement(BSLParser.CallStatementContext context)
+    {
+        ExprAst? baseExpr = null;
+        if (context.IDENTIFIER() is { } id)
+            baseExpr = new IdentifierExprAst(SpanOf(context), id.GetText());
+        else if (context.globalMethodCall() is { } gm)
+            baseExpr = Visit(gm) as ExprAst;
+
+        if (baseExpr is null) return null;
+
+        var current = ApplyModifiers(baseExpr, context.modifier());
+
+        if (context.accessCall() is { } ac)
+        {
+            var methodName = ac.methodCall().methodName().GetText();
+            var member = new MemberAccessExprAst(SpanOf(ac), current, methodName);
+            var args = ExtractCallArgs(ac.methodCall().doCall());
+            current = new CallExprAst(SpanOf(ac), member, args);
+        }
+        // incompleteAccess — parse-error case, пропускаем
+
+        var call = current is CallExprAst c
+            ? c
+            : new CallExprAst(SpanOf(context), current, Array.Empty<ExprAst?>());
+
+        return new CallStmtAst(SpanOf(context), call);
+    }
+
+    public override AstNode? VisitCompoundStatement(BSLParser.CompoundStatementContext context)
+    {
+        if (context.ifStatement() is { } i) return Visit(i);
+        if (context.whileStatement() is { } w) return Visit(w);
+        if (context.forStatement() is { } f) return Visit(f);
+        if (context.forEachStatement() is { } fe) return Visit(fe);
+        if (context.tryStatement() is { } t) return Visit(t);
+        if (context.returnStatement() is { } r) return Visit(r);
+        if (context.continueStatement() is { } c) return Visit(c);
+        if (context.breakStatement() is { } b) return Visit(b);
+        if (context.raiseStatement() is { } ra) return Visit(ra);
+        if (context.executeStatement() is { } ex) return Visit(ex);
+        if (context.gotoStatement() is { } g) return Visit(g);
+        if (context.addHandlerStatement() is { } ah) return Visit(ah);
+        if (context.removeHandlerStatement() is { } rh) return Visit(rh);
+        return null;
+    }
+
+    public override AstNode? VisitIfStatement(BSLParser.IfStatementContext context)
+    {
+        var span = SpanOf(context);
+        var branches = context.elsifBranch();
+        var condition = Visit(context.ifBranch().expression()) as ExprAst;
+        var thenBody = Visit(context.ifBranch().codeBlock()) as BlockStmtAst;
+
+        var elseIfs = new List<(ExprAst, BlockStmtAst)>();
+        foreach (var b in branches)
+        {
+            if (Visit(b.expression()) is ExprAst c && Visit(b.codeBlock()) is BlockStmtAst body)
+                elseIfs.Add((c, body));
+        }
+
+        var elseBody = context.elseBranch() is { } eb ? Visit(eb.codeBlock()) as BlockStmtAst : null;
+
+        if (condition is null || thenBody is null) return null;
+        return new IfStmtAst(span, condition, thenBody, elseIfs, elseBody);
+    }
+
+    public override AstNode? VisitWhileStatement(BSLParser.WhileStatementContext context)
+    {
+        var cond = Visit(context.expression()) as ExprAst;
+        var body = Visit(context.codeBlock()) as BlockStmtAst;
+        if (cond is null || body is null) return null;
+        return new WhileStmtAst(SpanOf(context), cond, body);
+    }
+
+    public override AstNode? VisitForStatement(BSLParser.ForStatementContext context)
+    {
+        var varName = context.IDENTIFIER().GetText();
+        var exprs = context.expression();
+        var from = exprs.Length > 0 ? Visit(exprs[0]) as ExprAst : null;
+        var to = exprs.Length > 1 ? Visit(exprs[1]) as ExprAst : null;
+        var body = Visit(context.codeBlock()) as BlockStmtAst;
+        if (from is null || to is null || body is null) return null;
+        return new ForStmtAst(SpanOf(context), varName, from, to, body);
+    }
+
+    public override AstNode? VisitForEachStatement(BSLParser.ForEachStatementContext context)
+    {
+        var varName = context.IDENTIFIER().GetText();
+        var inn = Visit(context.expression()) as ExprAst;
+        var body = Visit(context.codeBlock()) as BlockStmtAst;
+        if (inn is null || body is null) return null;
+        return new ForEachStmtAst(SpanOf(context), varName, inn, body);
+    }
+
+    public override AstNode? VisitTryStatement(BSLParser.TryStatementContext context)
+    {
+        var tryBody = Visit(context.tryCodeBlock()?.codeBlock()) as BlockStmtAst;
+        var exceptBody = Visit(context.exceptCodeBlock()?.codeBlock()) as BlockStmtAst;
+        if (tryBody is null || exceptBody is null) return null;
+        return new TryStmtAst(SpanOf(context), tryBody, exceptBody);
+    }
+
+    public override AstNode? VisitReturnStatement(BSLParser.ReturnStatementContext context)
+    {
+        var value = context.expression() is { } e ? Visit(e) as ExprAst : null;
+        return new ReturnStmtAst(SpanOf(context), value);
+    }
+
+    public override AstNode? VisitContinueStatement(BSLParser.ContinueStatementContext context)
+        => new ContinueStmtAst(SpanOf(context));
+
+    public override AstNode? VisitBreakStatement(BSLParser.BreakStatementContext context)
+        => new BreakStmtAst(SpanOf(context));
+
+    public override AstNode? VisitRaiseStatement(BSLParser.RaiseStatementContext context)
+    {
+        ExprAst? value = null;
+        if (context.expression() is { } e) value = Visit(e) as ExprAst;
+        else if (context.doCall() is { } dc)
+        {
+            var args = ExtractCallArgs(dc);
+            value = new CallExprAst(SpanOf(dc), new IdentifierExprAst(SpanOf(dc), ""), args);
+        }
+        return new RaiseStmtAst(SpanOf(context), value);
+    }
+
+    public override AstNode? VisitExecuteStatement(BSLParser.ExecuteStatementContext context)
+    {
+        ExprAst? arg = null;
+        if (context.doCall() is { } dc) arg = Visit(dc) as ExprAst;
+        else if (context.callParamList() is { } cpl)
+        {
+            foreach (var cp in cpl.callParam())
+                if (cp.expression() is { } e) { arg = Visit(e) as ExprAst; break; }
+        }
+        return arg is null ? null : new ExecuteStmtAst(SpanOf(context), arg);
+    }
+
+    public override AstNode? VisitGotoStatement(BSLParser.GotoStatementContext context)
+        => new GotoStmtAst(SpanOf(context), context.labelName().GetText());
+
+    public override AstNode? VisitAddHandlerStatement(BSLParser.AddHandlerStatementContext context)
+    {
+        var ev = Visit(context.@event()?.expression()) as ExprAst;
+        var h = Visit(context.handler()?.expression()) as ExprAst;
+        if (ev is null || h is null) return null;
+        return new AddHandlerStmtAst(SpanOf(context), ev, h);
+    }
+
+    public override AstNode? VisitRemoveHandlerStatement(BSLParser.RemoveHandlerStatementContext context)
+    {
+        var ev = Visit(context.@event()?.expression()) as ExprAst;
+        var h = Visit(context.handler()?.expression()) as ExprAst;
+        if (ev is null || h is null) return null;
+        return new RemoveHandlerStmtAst(SpanOf(context), ev, h);
+    }
+
+    public override AstNode? VisitWaitStatement(BSLParser.WaitStatementContext context)
+    {
+        if (context.waitExpression()?.expression() is { } e && Visit(e) is ExprAst operand)
+            return new WaitStmtAst(SpanOf(context), operand);
+        return null;
+    }
+
+    // ───────────── expressions ─────────────
+
+    public override AstNode? VisitExpression(BSLParser.ExpressionContext context)
+    {
+        var members = context.member();
+        var ops = context.operation();
+        if (members.Length == 0) return null;
+        if (members.Length == 1) return Visit(members[0]);
+
+        var operands = new List<ExprAst?>(members.Length);
+        foreach (var m in members) operands.Add(Visit(m) as ExprAst);
+
+        var operations = new List<BinaryOp>(ops.Length);
+        foreach (var op in ops) operations.Add(MapOperation(op));
+
+        return BuildBinaryTree(operands, operations);
+    }
+
+    /// <summary>
+    /// Строит дерево бинарного выражения с учётом приоритетов операторов
+    /// (shunting-yard). Плоский ANTLR-список <c>member (operation member)*</c>
+    /// перестраивается в дерево; при равном приоритете оператор применяется
+    /// лево-ассоциативно (стандарт для 1С и C#).
+    ///
+    /// Пример: <c>1 + 2 * 3</c> даёт <c>Add(1, Mul(2, 3))</c>,
+    /// а не плоское <c>Add(Add(1, 2), 3)</c>, как было раньше.
+    /// </summary>
+    private ExprAst? BuildBinaryTree(
+        IReadOnlyList<ExprAst?> operands, IReadOnlyList<BinaryOp> operations)
+    {
+        if (operands.Count == 0 || operands[0] is null) return null;
+
+        var opStack = new Stack<BinaryOp>();
+        var valStack = new Stack<ExprAst>();
+        valStack.Push(operands[0]!);
+
+        for (int i = 0; i < operations.Count; i++)
+        {
+            var op = operations[i];
+
+            // Лево-ассоциативно: пока на вершине оператор с приоритетом
+            // не ниже текущего — применяем его.
+            while (opStack.Count > 0
+                   && BinaryOpPrecedence.Get(opStack.Peek()) >= BinaryOpPrecedence.Get(op))
+            {
+                if (!ApplyTopBinary(opStack, valStack)) return null;
+            }
+            opStack.Push(op);
+
+            if (i + 1 < operands.Count && operands[i + 1] is not null)
+                valStack.Push(operands[i + 1]!);
+            else
+                return null;  // parse-error case — ANTLR восстановился, но операнда нет
+        }
+
+        while (opStack.Count > 0)
+            if (!ApplyTopBinary(opStack, valStack)) return null;
+
+        return valStack.Count == 1 ? valStack.Pop() : null;
+    }
+
+    /// <summary>
+    /// Снимает с вершины <paramref name="opStack"/> оператор, а с
+    /// <paramref name="valStack"/> два операнда; результат кладёт обратно
+    /// в <paramref name="valStack"/>. Возвращает <c>false</c>, если
+    /// операндов не хватает (parse-error).
+    /// </summary>
+    private static bool ApplyTopBinary(Stack<BinaryOp> opStack, Stack<ExprAst> valStack)
+    {
+        if (valStack.Count < 2) return false;
+        var op = opStack.Pop();
+        var right = valStack.Pop();
+        var left = valStack.Pop();
+        var span = new SourceSpan(
+            left.Span.Line, left.Span.Column,
+            right.Span.EndLine, right.Span.EndColumn);
+        valStack.Push(new BinaryExprAst(span, left, op, right));
+        return true;
+    }
+
+    public override AstNode? VisitMember(BSLParser.MemberContext context)
+    {
+        if (context.unaryModifier() is { } um)
+        {
+            var operand = ExtractMemberOperand(context);
+            if (operand is null) return null;
+            var op = um.NOT_KEYWORD() is not null ? UnaryOp.Not
+                   : um.MINUS() is not null ? UnaryOp.Minus
+                   : UnaryOp.Plus;
+            return new UnaryExprAst(SpanOf(context), op, operand);
+        }
+        return ExtractMemberOperand(context);
+    }
+
+    private ExprAst? ExtractMemberOperand(BSLParser.MemberContext context)
+    {
+        if (context.lambdaExpr() is { } lam) return Visit(lam) as ExprAst;
+        if (context.constValue() is { } cv) return Visit(cv) as ExprAst;
+        if (context.complexIdentifier() is { } ci) return Visit(ci) as ExprAst;
+        if (context.expression() is { } e)
+        {
+            var inner = Visit(e) as ExprAst;
+            if (inner is null) return null;
+            return context.modifier().Length == 0 ? inner : ApplyModifiers(inner, context.modifier());
+        }
+        if (context.globalMethodCall() is { } gm) return Visit(gm) as ExprAst;
+        if (context.waitExpression() is { } w) return Visit(w) as ExprAst;
+        if (context.IDENTIFIER() is { } id) return new IdentifierExprAst(SpanOf(context), id.GetText());
+        return null;
+    }
+
+    public override AstNode? VisitComplexIdentifier(BSLParser.ComplexIdentifierContext context)
+    {
+        ExprAst? baseExpr = null;
+        if (context.IDENTIFIER() is { } id) baseExpr = new IdentifierExprAst(SpanOf(context), id.GetText());
+        else if (context.newExpression() is { } ne) baseExpr = Visit(ne) as ExprAst;
+        else if (context.ternaryOperator() is { } to) baseExpr = Visit(to) as ExprAst;
+        else if (context.globalMethodCall() is { } gm) baseExpr = Visit(gm) as ExprAst;
+        else if (context.arrayLiteral() is { } al) baseExpr = Visit(al) as ExprAst;
+        else if (context.structLiteral() is { } sl) baseExpr = Visit(sl) as ExprAst;
+        if (baseExpr is null) return null;
+        return ApplyModifiers(baseExpr, context.modifier());
+    }
+
+    public override AstNode? VisitLValue(BSLParser.LValueContext context)
+    {
+        ExprAst? baseExpr = null;
+        if (context.IDENTIFIER() is { } id)
+            baseExpr = new IdentifierExprAst(SpanOf(context), id.GetText());
+        else if (context.globalMethodCall() is { } gm)
+            baseExpr = Visit(gm) as ExprAst;
+
+        if (baseExpr is null) return null;
+
+        if (context.acceptor() is { } acc)
+        {
+            // 1. Промежуточные modifier* — как раньше
+            var current = ApplyModifiers(baseExpr, acc.modifier());
+
+            // 2. Финальный accessProperty / accessIndex — то, что терялось
+            if (acc.accessProperty() is { } ap)
+                return new MemberAccessExprAst(SpanOf(ap), current, ap.IDENTIFIER().GetText());
+            if (acc.accessIndex() is { } ai)
+            {
+                if (Visit(ai.expression()) is ExprAst idx)
+                    return new IndexAccessExprAst(SpanOf(ai), current, idx);
+            }
+            return current;
+        }
+        return baseExpr;
+    }
+
+    private ExprAst ApplyModifiers(ExprAst target, BSLParser.ModifierContext[] modifiers)
+    {
+        var current = target;
+        foreach (var mod in modifiers)
+        {
+            if (mod.accessProperty() is { } ap)
+            {
+                current = new MemberAccessExprAst(SpanOf(mod), current, ap.IDENTIFIER().GetText());
+            }
+            else if (mod.accessIndex() is { } ai)
+            {
+                if (Visit(ai.expression()) is ExprAst idx)
+                    current = new IndexAccessExprAst(SpanOf(mod), current, idx);
+            }
+            else if (mod.accessCall() is { } ac)
+            {
+                var methodName = ac.methodCall().methodName().GetText();
+                var member = new MemberAccessExprAst(SpanOf(ac), current, methodName);
+                var args = ExtractCallArgs(ac.methodCall().doCall());
+                current = new CallExprAst(SpanOf(ac), member, args);
+            }
+            // incompleteAccess: пропускаем (обычно это уже ошибка парсинга)
+        }
+        return current;
+    }
+
+    public override AstNode? VisitGlobalMethodCall(BSLParser.GlobalMethodCallContext context)
+    {
+        var span = SpanOf(context);
+        var name = context.methodName().GetText();
+        var args = ExtractCallArgs(context.doCall());
+        return new CallExprAst(span, new IdentifierExprAst(span, name), args);
+    }
+
+    public override AstNode? VisitNewExpression(BSLParser.NewExpressionContext context)
+    {
+        var span = SpanOf(context);
+        QualifiedName? typeName = null;
+        ExprAst? typeExpr = null;
+        IReadOnlyList<ExprAst?> args = Array.Empty<ExprAst?>();
+
+        if (context.typeName() is { } tn)
+            typeName = new QualifiedName(new[] { tn.GetText() });
+        else if (context.doCall() is { } dc0)
+        {
+            args = ExtractCallArgs(dc0);
+            if (args.Count > 0 && args[0] is LiteralExprAst lit && lit.Kind == LiteralKind.String)
+                typeExpr = lit;
+        }
+        if (context.doCall() is { } dc && args.Count == 0)
+            args = ExtractCallArgs(dc);
+
+        return new NewExprAst(span, typeName, typeExpr, args);
+    }
+
+    public override AstNode? VisitTernaryOperator(BSLParser.TernaryOperatorContext context)
+    {
+        var exprs = context.expression();
+        if (exprs.Length < 3) return null;
+        var cond = Visit(exprs[0]) as ExprAst;
+        var then = Visit(exprs[1]) as ExprAst;
+        var els = Visit(exprs[2]) as ExprAst;
+        if (cond is null || then is null || els is null) return null;
+        return new TernaryExprAst(SpanOf(context), cond, then, els);
+    }
+
+    public override AstNode? VisitConstValue(BSLParser.ConstValueContext context)
+    {
+        var span = SpanOf(context);
+        if (context.numeric() is { } n)
+        {
+            var text = n.GetText();
+            var value = double.TryParse(text, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var d) ? (object)d : text;
+            return new LiteralExprAst(span, value, LiteralKind.Number);
+        }
+        if (context.@string() is { } s) return new LiteralExprAst(span, s.GetText(), LiteralKind.String);
+        if (context.TRUE() is not null) return new LiteralExprAst(span, true, LiteralKind.Boolean);
+        if (context.FALSE() is not null) return new LiteralExprAst(span, false, LiteralKind.Boolean);
+        if (context.UNDEFINED() is not null) return new LiteralExprAst(span, null, LiteralKind.Undefined);
+        if (context.NULL() is not null) return new LiteralExprAst(span, null, LiteralKind.Null);
+        if (context.DATETIME() is not null) return new LiteralExprAst(span, context.DATETIME().GetText(), LiteralKind.Date);
+        return null;
+    }
+
+    public override AstNode? VisitLambdaExpr(BSLParser.LambdaExprContext context)
+    {
+        var span = SpanOf(context);
+
+        // Параметры
+        var parameters = new List<ParamAst>();
+        if (context.lambdaParamList() is { } lpl)
+        {
+            foreach (var lp in lpl.lambdaParam())
+            {
+                var name = lp.IDENTIFIER().GetText();
+                var type = lp.typeExpr() is { } te ? Visit(te) as TypeRef : null;
+                parameters.Add(new ParamAst(SpanOf(lp), name, type, null, ByVal: false));
+            }
+        }
+        else if (context.IDENTIFIER() is { } id)
+        {
+            parameters.Add(new ParamAst(SpanOf(context), id.GetText(), null, null, ByVal: false));
+        }
+
+        // Expression-форма
+        if (context.expression() is { } exprCtx)
+        {
+            var bodyExpr = Visit(exprCtx) as ExprAst;
+            if (bodyExpr is null) return null;
+            return new LambdaExprAst(span, parameters, bodyExpr);
+        }
+
+        // Block-форма
+        if (context.lambdaBlock() is { } blockCtx)
+        {
+            var stmts = new List<StmtAst>();
+            foreach (var s in blockCtx.statement())
+                if (Visit(s) is StmtAst st) stmts.Add(st);
+
+            var blockSpan = SpanOf(blockCtx);
+            var block = new BlockStmtAst(blockSpan, stmts);
+
+            // Эффективное return-выражение: последний Возврат с значением, либо Undefined
+            var effectiveBody = ExtractEffectiveReturn(blockSpan, stmts);
+            return new LambdaExprAst(span, parameters, effectiveBody, BlockBody: block);
+        }
+
+        return null;
+    }
+
+    private static ExprAst ExtractEffectiveReturn(SourceSpan span, IReadOnlyList<StmtAst> stmts)
+    {
+        // Ищем последний ReturnStmtAst с non-null Value на верхнем уровне блока
+        for (int i = stmts.Count - 1; i >= 0; i--)
+        {
+            if (stmts[i] is ReturnStmtAst r && r.Value is not null)
+                return r.Value;
+        }
+        return new LiteralExprAst(span, null, LiteralKind.Undefined);
+    }
+
+    public override AstNode? VisitArrayLiteral(BSLParser.ArrayLiteralContext context)
+    {
+        var span = SpanOf(context);
+        var elements = new List<ArrayElementAst>();
+        foreach (var e in context.arrayElement())
+            if (Visit(e) is ArrayElementAst ast)
+                elements.Add(ast);
+        return new ArrayLiteralExprAst(span, elements);
+    }
+
+    public override AstNode? VisitArrayElement(BSLParser.ArrayElementContext context)
+    {
+        var span = SpanOf(context);
+        var isSpread = context.ELLIPSIS() is not null;
+        var value = Visit(context.expression()) as ExprAst;
+        if (value is null) return null;
+        return new ArrayElementAst(span, value, isSpread);
+    }
+
+    public override AstNode? VisitStructLiteral(BSLParser.StructLiteralContext context)
+    {
+        var span = SpanOf(context);
+        var fields = new List<StructFieldAst>();
+        foreach (var f in context.structField())
+            if (Visit(f) is StructFieldAst ast)
+                fields.Add(ast);
+        return new StructLiteralExprAst(span, fields);
+    }
+
+    public override AstNode? VisitStructField(BSLParser.StructFieldContext context)
+    {
+        var span = SpanOf(context);
+        var value = Visit(context.expression()) as ExprAst;
+        if (value is null) return null;
+
+        if (context.ELLIPSIS() is not null)
+            return new SpreadStructFieldAst(span, value);
+
+        // Ключ: IDENTIFIER (без кавычек) или STRING (с кавычками).
+        // Оба варианта приводим к одной форме: AST хранит ключ уже как "строковый литерал в кавычках".
+        string key;
+        if (context.IDENTIFIER() is { } id)
+            key = "\"" + id.GetText() + "\"";
+        else if (context.STRING() is { } s)
+            key = s.GetText();
+        else
+            return null;
+
+        return new NamedStructFieldAst(span, key, value);
+    }
+
+    public override AstNode? VisitWaitExpression(BSLParser.WaitExpressionContext context)
+    {
+        if (context.expression() is { } e && Visit(e) is ExprAst operand)
+            return new WaitExprAst(SpanOf(context), operand);
+        return null;
+    }
+
+    // ───────────── types ─────────────
+
+    public override AstNode? VisitTypeExpr(BSLParser.TypeExprContext context)
+    {
+        var span = SpanOf(context);
+
+        if (context.LBRACE() is not null)
+        {
+            var fields = new Dictionary<string, TypeRef>(StringComparer.Ordinal);
+            if (context.structTypeFieldList() is { } stfl)
+            {
+                foreach (var f in stfl.structTypeField())
+                {
+                    var key = f.IDENTIFIER() is { } id
+                        ? id.GetText()
+                        : f.STRING() is { } s ? s.GetText().Trim('"') : null;
+                    var vt = Visit(f.typeExpr()) as TypeRef;
+                    if (key is not null && vt is not null) fields[key] = vt;
+                }
+            }
+            return new StructTypeRef(span, fields);
+        }
+
+        if (context.qualifiedName() is { } qn)
+        {
+            var parts = qn.IDENTIFIER().Select(t => t.GetText()).ToArray();
+            var typeArgs = new List<TypeRef>();
+            if (context.typeArgs() is { } ta)
+            {
+                foreach (var t in ta.typeExprList().typeExpr())
+                    if (Visit(t) is TypeRef tr) typeArgs.Add(tr);
+            }
+            return new NamedTypeRef(
+                span,
+                new QualifiedName(parts),
+                typeArgs.Count > 0 ? typeArgs : null);
+        }
+
+        if (context.typeExpr() is { } ret && context.typeExprList() is { } list)
+        {
+            var ps = new List<TypeRef>();
+            foreach (var t in list.typeExpr())
+                if (Visit(t) is TypeRef p) ps.Add(p);
+            if (Visit(ret) is TypeRef r) return new FunctionTypeRef(span, ps, r);
+        }
+
+        if (context.ARROW() is not null && context.typeExpr() is { } r2 && context.typeExprList() is null)
+        {
+            if (Visit(r2) is TypeRef rr) return new FunctionTypeRef(span, Array.Empty<TypeRef>(), rr);
+        }
+
+        return null;
+    }
+
+    // ───────────── helpers ─────────────
+
+    private IReadOnlyList<ExprAst?> ExtractCallArgs(BSLParser.DoCallContext? call)
+    {
+        if (call?.callParamList() is null) return Array.Empty<ExprAst?>();
+        var result = new List<ExprAst?>();
+        foreach (var p in call.callParamList().callParam())
+            result.Add(p.expression() is { } e ? Visit(e) as ExprAst : null);
+
+        // ANTLR-артефакт: `F()` парсится как один пустой callParam (грамматика
+        // требует callParamList, а callParam допускает expression?). Аналогично
+        // `F(1, )` даёт хвостовой null. В BSL оба случая означают "без аргумента".
+        // Хвостовые null срезаем — downstream видит честный список.
+        //
+        // Интерьерные null (`F(, 1)`) не трогаем: это невалидный 1С-синтаксис,
+        // пусть семантика или кодогенератор ругаются.
+        while (result.Count > 0 && result[^1] is null)
+            result.RemoveAt(result.Count - 1);
+        return result;
+    }
+
+    private static BinaryOp MapOperation(BSLParser.OperationContext op)
+    {
+        if (op.PLUS() is not null) return BinaryOp.Add;
+        if (op.MINUS() is not null) return BinaryOp.Sub;
+        if (op.MUL() is not null) return BinaryOp.Mul;
+        if (op.QUOTIENT() is not null) return BinaryOp.Div;
+        if (op.MODULO() is not null) return BinaryOp.Mod;
+        if (op.boolOperation() is { } b)
+        {
+            if (b.AND_KEYWORD() is not null) return BinaryOp.And;
+            return BinaryOp.Or;
+        }
+        if (op.compareOperation() is { } c)
+        {
+            if (c.LESS() is not null) return BinaryOp.Lt;
+            if (c.LESS_OR_EQUAL() is not null) return BinaryOp.Lte;
+            if (c.GREATER() is not null) return BinaryOp.Gt;
+            if (c.GREATER_OR_EQUAL() is not null) return BinaryOp.Gte;
+            if (c.ASSIGN() is not null) return BinaryOp.Eq;
+            if (c.NOT_EQUAL() is not null) return BinaryOp.Neq;
+        }
+        throw new InvalidOperationException($"Unmapped operation: {op.GetText()}");
+    }
+
+    private static SourceSpan SpanOf(ParserRuleContext ctx)
+    {
+        var start = ctx.Start;
+        if (start is null) return SourceSpan.None;
+        var stop = ctx.Stop ?? start;
+        var endCol = stop.Column + (stop.Text?.Length ?? 0);
+        return new SourceSpan(start.Line, start.Column, stop.Line, endCol);
+    }
+
+    private static MethodContext ParseContext(string directiveText)
+        => MethodContextExtensions.Parse(directiveText);
+}

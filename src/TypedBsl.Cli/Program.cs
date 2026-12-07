@@ -1,0 +1,239 @@
+﻿using Antlr4.Runtime;
+using TypedBsl.Cli;
+using TypedBsl.Compiler;
+using TypedBsl.Compiler.Codegen;
+using TypedBsl.Compiler.Compilation;
+using TypedBsl.Compiler.Compilation.Project;
+using TypedBsl.Compiler.Semantics;
+
+var parsed = ArgumentParser.Parse(args);
+
+foreach (var w in parsed.Warnings)
+    Console.Error.WriteLine($"Warning: {w}");
+
+if (parsed.Error is not null)
+{
+    Console.Error.WriteLine($"Error: {parsed.Error}");
+    return 2;
+}
+
+if (parsed.ShowVersion)
+{
+    Console.WriteLine($"typedbsl {ArgumentParser.Version}");
+    return 0;
+}
+
+if (parsed.ShowHelp)
+{
+    PrintHelp();
+    return 0;
+}
+
+// ─── Project mode ───
+if (parsed.ProjectPath is not null)
+{
+    if (parsed.SourcePath is not null)
+    {
+        Console.Error.WriteLine(
+            "Error: Cannot mix --project and positional source file.");
+        return 2;
+    }
+    if (parsed.OutputDir is null)
+    {
+        Console.Error.WriteLine(
+            "Error: --out-dir is required with --project.");
+        return 2;
+    }
+    if (parsed.OutputPath is not null)
+    {
+        Console.Error.WriteLine(
+            "Error: Cannot use --out with --project. Use --out-dir.");
+        return 2;
+    }
+
+    var result = new ProjectPipeline().Run(parsed.ProjectPath, isStrict: parsed.Strict);
+
+    if (parsed.DiagnosticsOnly)
+    {
+        foreach (var d in result.Diagnostics)
+            Console.WriteLine($"{d.Severity} ({d.Span.Line}:{d.Span.Column}): {d.Message}");
+        return result.HasErrors ? 1 : 0;
+    }
+
+    foreach (var d in result.Diagnostics)
+        Console.Error.WriteLine($"{d.Severity} ({d.Span.Line}:{d.Span.Column}): {d.Message}");
+
+    if (result.HasErrors) return 1;
+
+    Directory.CreateDirectory(parsed.OutputDir);
+
+    var runtimeModules = result.Modules
+        .Where(m => m.Name.StartsWith("__typedbsl_runtime_", StringComparison.Ordinal))
+        .ToList();
+    var userModules = result.Modules
+        .Where(m => !m.Name.StartsWith("__typedbsl_runtime_", StringComparison.Ordinal))
+        .ToList();
+
+    foreach (var m in runtimeModules)
+    {
+        var path = Path.Combine(parsed.OutputDir, m.RelativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, m.Code);
+        Console.Error.WriteLine($"Generated (runtime): {path}");
+    }
+    foreach (var m in userModules)
+    {
+        var path = Path.Combine(parsed.OutputDir, m.RelativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, m.Code);
+        Console.Error.WriteLine($"Generated: {path}");
+    }
+
+    // Подсказка по развёртыванию
+    if (runtimeModules.Count > 0)
+    {
+        Console.Error.WriteLine();
+        Console.Error.WriteLine("Deploy reminder:");
+        foreach (var rt in runtimeModules)
+        {
+            var flags = rt.Name == "__typedbsl_runtime_server"
+                ? "Сервер = Истина, ВнешнееСоединение = Истина"
+                : "Клиент (управляемое приложение) = Истина, ВнешнееСоединение = Истина";
+            Console.Error.WriteLine(
+                $"  • Add '{rt.Name}.bsl' as a Common Module in your config ({flags}).");
+        }
+        Console.Error.WriteLine(
+            "  • Runtime modules do NOT need `#Использовать` in user modules — " +
+            "the compiler wires them automatically.");
+    }
+
+    return 0;
+}
+
+// ─── Single-file mode ───
+
+if (parsed.SourcePath is not null)
+{
+    var ext = Path.GetExtension(parsed.SourcePath);
+    if (string.Equals(ext, ".bsl", StringComparison.OrdinalIgnoreCase) && !parsed.Force)
+    {
+        Console.Error.WriteLine(
+            $"Warning: '{parsed.SourcePath}' has extension '.bsl', but Typed BSL sources usually use '.tbsl'.");
+        Console.Error.WriteLine(
+            "         If you're sure this is a Typed BSL source, re-run with --force.");
+        Console.Error.WriteLine(
+            "         (Feeding an already-generated .bsl back into the compiler is a common mistake.)");
+        return 2;
+    }
+}
+
+var source = parsed.SourcePath is not null
+    ? File.ReadAllText(parsed.SourcePath)
+    : """
+      Перем Исходные: Массив;
+
+      Функция УдвоитьВсе()
+          Возврат Преобразовать(Исходные, x => x * 2);
+      КонецФункции
+      """;
+
+var parseResult = new BslParserService().Parse(source);
+
+if (!parseResult.Success)
+{
+    foreach (var e in parseResult.Errors)
+        Console.Error.WriteLine($"Parse error {e}");
+    return 1;
+}
+
+if (parsed.ShowTree) Console.WriteLine(parseResult.TreeText);
+if (parsed.ShowTokens)
+{
+    var vocab = BSLLexer.DefaultVocabulary;
+    foreach (var t in parseResult.Tokens.GetTokens())
+    {
+        if (t.Channel != TokenConstants.DefaultChannel) continue;
+        Console.WriteLine($"{vocab.GetSymbolicName(t.Type) ?? t.Type.ToString()}: '{t.Text}'");
+    }
+}
+
+var moduleAst = new AstBuilder().Build(parseResult.Tree);
+var pipelineResult = CompilationPipeline.CreateDefault()
+    .Run(moduleAst,
+         isStrict: parsed.Strict,
+         moduleKind: parsed.ModuleKind,
+         sourceText: source);
+
+var effectiveKind = pipelineResult.ModuleKind;
+var emitDirectives = !parsed.NoDirectives && effectiveKind.EmitsDirectives();
+
+if (parsed.DiagnosticsOnly)
+{
+    var diagnostics = new List<Diagnostic>(pipelineResult.Diagnostics);
+    if (!pipelineResult.HasErrors)
+    {
+        var cg = new BslCodeGenerator().Generate(
+            pipelineResult.FinalModule, emitDirectives: emitDirectives);
+        diagnostics.AddRange(cg.Diagnostics);
+    }
+    foreach (var d in diagnostics)
+        Console.WriteLine($"{d.Severity} ({d.Span.Line}:{d.Span.Column}): {d.Message}");
+    return diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error) ? 1 : 0;
+}
+
+foreach (var d in pipelineResult.Diagnostics)
+    Console.Error.WriteLine($"{d.Severity} ({d.Span.Line}:{d.Span.Column}): {d.Message}");
+
+if (pipelineResult.HasErrors) return 1;
+
+var codegen = new BslCodeGenerator().Generate(
+    pipelineResult.FinalModule, emitDirectives: emitDirectives);
+foreach (var d in codegen.Diagnostics)
+    Console.Error.WriteLine($"{d.Severity} ({d.Span.Line}:{d.Span.Column}): {d.Message}");
+
+if (!codegen.Success) return 1;
+
+if (parsed.OutputPath is not null)
+{
+    File.WriteAllText(parsed.OutputPath, codegen.Code);
+    Console.Error.WriteLine($"Generated BSL written to {parsed.OutputPath}");
+}
+else
+{
+    Console.Write(codegen.Code);
+}
+
+return 0;
+
+static void PrintHelp()
+{
+    Console.WriteLine("TypedBsl compiler — type-checked BSL with lambdas, generics and higher-order functions.");
+    Console.WriteLine();
+    Console.WriteLine("Usage:");
+    Console.WriteLine("  typedbsl [options] [input.tbsl]");
+    Console.WriteLine("  typedbsl --project typedbsl.json --out-dir <dir> [options]");
+    Console.WriteLine();
+    Console.WriteLine("Options:");
+    Console.WriteLine("  --out <path>          Single-file mode: write generated BSL to file");
+    Console.WriteLine("  --out-dir <dir>       Project mode: output directory (required with --project)");
+    Console.WriteLine("  --project <path>      Project mode: path to typedbsl.json");
+    Console.WriteLine("  --module-type <t>     server|client|server-common|client-common|form");
+    Console.WriteLine("                        (default: server). Single-file only.");
+    Console.WriteLine("                        In project mode, kind comes from manifest/control comment.");
+    Console.WriteLine("  --no-directives       Never emit &НаКлиенте/&НаСервере (single-file only)");
+    Console.WriteLine("  --strict              Fail on type mismatches (default: warn)");
+    Console.WriteLine("  --tree                Print ANTLR parse tree (debug, single-file only)");
+    Console.WriteLine("  --tokens              Print lexer tokens (debug, single-file only)");
+    Console.WriteLine("  --diagnostics-only    Print diagnostics and exit");
+    Console.WriteLine("  --force               Bypass .tbsl extension check (single-file only)");
+    Console.WriteLine("  --version             Print version and exit");
+    Console.WriteLine("  -h, --help            Show help");
+    Console.WriteLine();
+    Console.WriteLine("Flag forms:");
+    Console.WriteLine("  --out file.bsl        two arguments (space)");
+    Console.WriteLine("  --out=file.bsl        one argument (equals)");
+    Console.WriteLine();
+    Console.WriteLine("Input convention:");
+    Console.WriteLine("  .tbsl — Typed BSL source (you write this)");
+    Console.WriteLine("  .bsl  — generated standard BSL (do not feed back)");
+}

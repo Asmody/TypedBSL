@@ -1,0 +1,9 @@
+{
+    "version": 1,
+    "modules": [
+        { "file": "common/Модели.tbsl",     "kind": "server-common", "name": "Модели" },
+        { "file": "common/Коллекции.tbsl",  "kind": "server-common", "name": "Коллекции" },
+        { "file": "common/Сотрудники.tbsl", "kind": "server-common", "name": "Сотрудники" },
+        { "file": "forms/Форма.tbsl",       "kind": "form",          "name": "Форма" }
+    ]
+}

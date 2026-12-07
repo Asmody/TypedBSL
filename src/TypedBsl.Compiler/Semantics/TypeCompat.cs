@@ -1,0 +1,105 @@
+namespace TypedBsl.Compiler.Semantics;
+
+/// <summary>
+/// Проверка совместимости типов. Правило: <see cref="TypeVarType"/> совместим
+/// только с самим собой (по имени) или с <see cref="UnknownType"/>.
+/// Смысл: нельзя вернуть конкретное значение из generic-функции с типом-параметром
+/// (<c>Функция Bad&lt;T&gt;(): T Возврат 5;</c> — ошибка), но можно вернуть
+/// ту же переменную (<c>Возврат X</c> где <c>X: T</c>).
+///
+/// Record-типы: nominal — два Record'а с одинаковыми полями несовместимы,
+/// если у них разные имена. Record совместим со StructType и с NamedType("Структура")
+/// (record — расширение структуры), но не наоборот.
+/// </summary>
+public static class TypeCompat
+{
+    public static bool IsCompatible(Type target, Type value)
+    {
+        if (target is UnknownType || value is UnknownType) return true;
+        if (target == value) return true;
+
+        // TypeVar совместим только с тем же TypeVar (record-равенство сработало выше)
+        // или с Unknown (сработало выше). Всё остальное — нет.
+        if (target is TypeVarType || value is TypeVarType) return false;
+
+        if (target is FunctionType ft && value is FunctionType fv)
+            return IsFunctionCompatible(ft, fv);
+
+        if (target is NamedType tnt && tnt.QualifiedName == "Массив" && value is ArrayType)
+            return true;
+        if (target is ArrayType && value is NamedType vnt && vnt.QualifiedName == "Массив")
+            return true;
+        if (target is ArrayType tat && value is ArrayType tav)
+            return IsCompatible(tat.Element, tav.Element);
+
+        // ───────────── Record ─────────────
+
+        // Record ↔ Record: nominal identity по имени, затем проверка полей
+        if (target is RecordType rt && value is RecordType rv)
+        {
+            if (!rt.Name.Equals(rv.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+            foreach (var f in rt.Fields)
+            {
+                var vf = rv.GetField(f.Name);
+                if (vf is null) return false;
+                if (!IsCompatible(f.Type, vf.Type)) return false;
+            }
+            return true;
+        }
+
+        // Record ⊑ StructType (record — расширение структуры, однонаправленно)
+        if (target is StructType stRec && value is RecordType rvRec)
+        {
+            foreach (var (k, tt) in stRec.Fields)
+            {
+                var vf = rvRec.GetField(k);
+                if (vf is null) return false;
+                if (!IsCompatible(tt, vf.Type)) return false;
+            }
+            return true;
+        }
+
+        // StructType ⊑ RecordType — НЕТ (обычная структура не является record'ом)
+        if (target is RecordType && value is StructType) return false;
+
+        // Record ⊑ NamedType("Структура")
+        if (target is NamedType nts_rec
+            && nts_rec.QualifiedName == "Структура"
+            && value is RecordType)
+            return true;
+
+        // NamedType("Структура") ⊑ RecordType — НЕТ
+        if (target is RecordType
+            && value is NamedType nvs_rec
+            && nvs_rec.QualifiedName == "Структура")
+            return false;
+
+        // ───────────── StructType (без Record) ─────────────
+
+        if (target is NamedType nts && nts.QualifiedName == "Структура" && value is StructType)
+            return true;
+        if (target is StructType && value is NamedType nvs && nvs.QualifiedName == "Структура")
+            return true;
+
+        if (target is StructType ts && value is StructType vs)
+        {
+            foreach (var (k, tt) in ts.Fields)
+            {
+                if (!vs.Fields.TryGetValue(k, out var vt)) return false;
+                if (!IsCompatible(tt, vt)) return false;
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsFunctionCompatible(FunctionType expected, FunctionType actual)
+    {
+        if (expected.Parameters.Count != actual.Parameters.Count) return false;
+        for (int i = 0; i < expected.Parameters.Count; i++)
+            if (!IsCompatible(actual.Parameters[i], expected.Parameters[i])) return false;
+        return IsCompatible(expected.Return, actual.Return);
+    }
+}

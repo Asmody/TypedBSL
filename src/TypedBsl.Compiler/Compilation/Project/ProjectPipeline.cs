@@ -1,0 +1,183 @@
+﻿using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Codegen;
+using TypedBsl.Compiler.Compilation.Passes;
+using TypedBsl.Compiler.Lowering;
+using TypedBsl.Compiler.Semantics;
+
+namespace TypedBsl.Compiler.Compilation.Project;
+
+/// <summary>
+/// Много-модульный pipeline:
+///   1. LoadProjectPass + ValidateImportsPass + BuildProjectSymbolsPass
+///   2. для каждого модуля — цепочка per-module проходов в runtime-режиме
+///      (для общих модулей задаётся <c>dispatcherModuleName</c>)
+///   3. RuntimeModuleGenerator — общий диспетчер, собранный из всех лямбд
+///   4. codegen каждого модуля + codegen runtime-модулей
+/// </summary>
+public sealed class ProjectPipeline
+{
+    public ProjectPipelineResult Run(string manifestPath, bool isStrict = false)
+    {
+        var fullManifestPath = Path.GetFullPath(manifestPath);
+        var manifestDir = Path.GetDirectoryName(fullManifestPath)
+            ?? throw new ArgumentException(
+                $"Cannot determine directory of manifest '{manifestPath}'.", nameof(manifestPath));
+
+        if (!File.Exists(fullManifestPath))
+            return ProjectPipelineResult.Failed(new[]
+            {
+                new Diagnostic(
+                    SourceSpan.None,
+                    $"Manifest not found: {manifestPath}",
+                    DiagnosticSeverity.Error),
+            });
+
+        var ctx = new ProjectContext(isStrict, manifestDir);
+        var allDiags = new List<Diagnostic>();
+
+        // ─── Phase 1: подготовка ───
+
+        var load = new LoadProjectPass().Run(ctx);
+        allDiags.AddRange(load.Diagnostics);
+        if (HasErrors(load.Diagnostics))
+            return new ProjectPipelineResult(Array.Empty<CompiledModule>(), allDiags);
+
+        var validate = new ValidateImportsPass().Run(ctx);
+        allDiags.AddRange(validate.Diagnostics);
+        if (HasErrors(validate.Diagnostics))
+            return new ProjectPipelineResult(Array.Empty<CompiledModule>(), allDiags);
+
+        var runtime = new ValidateRuntimePass().Run(ctx);
+        allDiags.AddRange(runtime.Diagnostics);
+        if (HasErrors(runtime.Diagnostics))
+            return new ProjectPipelineResult(Array.Empty<CompiledModule>(), allDiags);
+
+
+        var symbols = new BuildProjectSymbolsPass().Run(ctx);
+        allDiags.AddRange(symbols.Diagnostics);
+        if (HasErrors(symbols.Diagnostics))
+            return new ProjectPipelineResult(Array.Empty<CompiledModule>(), allDiags);
+
+        // ─── Phase 2: per-module lowering ───
+
+        var finalAsts = new Dictionary<string, ModuleAst>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in ctx.Modules)
+        {
+            var (finalAst, moduleDiags) = ProcessModule(m, ctx);
+            allDiags.AddRange(moduleDiags);
+            if (HasErrors(moduleDiags))
+                return new ProjectPipelineResult(Array.Empty<CompiledModule>(), allDiags);
+            finalAsts[m.Name] = finalAst;
+        }
+
+        // ─── Phase 3: runtime-модули ───
+
+        var runtimes = RuntimeModuleGenerator.Generate(ctx.Modules, finalAsts);
+
+        // ─── Phase 4: codegen ───
+
+        var compiled = new List<CompiledModule>();
+
+        // Runtime-модули — плоско в корне вывода
+        foreach (var rt in runtimes)
+        {
+            var cg = new BslCodeGenerator().Generate(
+                rt.Ast,
+                emitDirectives: false,
+                dispatcherModuleName: null);
+            allDiags.AddRange(cg.Diagnostics);
+            if (HasErrors(cg.Diagnostics))
+                return new ProjectPipelineResult(compiled, allDiags);
+
+            compiled.Add(new CompiledModule(
+                rt.Name, rt.Kind, cg.Code, rt.Name + ".bsl"));
+        }
+
+        // User-модули — с сохранением структуры
+        foreach (var m in ctx.Modules)
+        {
+            var dispatcher = DispatcherFor(m.Kind);
+            var cg = new BslCodeGenerator().Generate(
+                finalAsts[m.Name],
+                emitDirectives: m.Kind.EmitsDirectives(),
+                dispatcherModuleName: dispatcher);
+            allDiags.AddRange(cg.Diagnostics);
+            if (HasErrors(cg.Diagnostics))
+                return new ProjectPipelineResult(compiled, allDiags);
+
+            var relSource = Path.GetRelativePath(ctx.ManifestDirectory, m.FilePath);
+            var relBsl = Path.ChangeExtension(relSource, ".bsl");
+            compiled.Add(new CompiledModule(m.Name, m.Kind, cg.Code, relBsl));
+        }
+
+        return new ProjectPipelineResult(compiled, allDiags);
+    }
+
+    // ───────────── per-module ─────────────
+
+    private static string? DispatcherFor(ModuleKind kind) => kind switch
+    {
+        ModuleKind.ServerCommon => RuntimeModuleGenerator.ServerRuntimeName,
+        ModuleKind.ClientCommon => RuntimeModuleGenerator.ClientRuntimeName,
+        _ => null,
+    };
+
+    private static (ModuleAst Final, IReadOnlyList<Diagnostic> Diags) ProcessModule(
+        ModuleInfo module, ProjectContext project)
+    {
+        var passCtx = new PassContext(
+            project.IsStrict,
+            module.Kind,
+            sourceText: null,
+            project: project,
+            dispatcherModuleName: DispatcherFor(module.Kind));
+
+        IAstPass[] passes =
+        {
+            new LetDesugarPass(),
+            new UfcsDesugarPass(),
+            new RecordDesugarPass(),
+            new ResolveModuleContextPass(),
+            new SemanticAnalyzePass(project),
+            new RecordResolvePass(),
+            new ContextValidatePass(),
+            new RecordMethodCallDesugarPass(),
+            new EscapeAnalysisPass(),
+            new InlineArrayDesugarPass(),
+            new InlineStructDesugarPass(),
+            new DefunctionalizePass(),
+            new LambdaMaterializerPass(),
+            new RewriteHoFBodiesPass(),
+        };
+
+        var diags = new List<Diagnostic>();
+        var current = module.Ast;
+        foreach (var pass in passes)
+        {
+            PassResult result;
+            try
+            {
+                result = pass.Run(current, passCtx);
+            }
+            catch (Exception ex)
+            {
+                diags.Add(new Diagnostic(
+                    SourceSpan.None,
+                    $"[internal] Pass '{pass.Name}' in module '{module.Name}' " +
+                    $"threw {ex.GetType().Name}: {ex.Message}",
+                    DiagnosticSeverity.Error));
+                return (current, diags);
+            }
+
+            diags.AddRange(result.Diagnostics);
+            current = result.Module;
+
+            if (HasErrors(result.Diagnostics))
+                return (current, diags);
+        }
+        return (current, diags);
+    }
+
+    private static bool HasErrors(IReadOnlyList<Diagnostic> diags)
+        => diags.Any(d => d.Severity == DiagnosticSeverity.Error);
+}

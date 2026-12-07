@@ -1,0 +1,35 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Namespace, в котором окажутся сгенерированные классы -->
+    <Antlr4Namespace>TypedBsl.Compiler.Generated</Antlr4Namespace>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Antlr4ToolVersion>4.13.1</Antlr4ToolVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Antlr4.Runtime.Standard" Version="4.13.1" />
+    <PackageReference Include="Antlr4BuildTasks" Version="13.0.0" />
+  </ItemGroup>
+
+  <!-- Все .g4 из Grammar/ участвуют в кодогенерации -->
+  <ItemGroup>
+    <Antlr4 Include="Grammar/**/*.g4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Сгенерированные ANTLR .cs могут оказаться рядом с .g4 — исключаем их из компиляции,
+       чтобы не было двойной компиляции (CS0111). Рабочие копии живут в obj/. -->
+    <Compile Remove="Grammar/**/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Semantics\platform-functions.json" />
+  </ItemGroup>
+
+</Project>

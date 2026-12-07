@@ -1,0 +1,115 @@
+using TypedBsl.Compiler;
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Semantics;
+using Xunit;
+
+public class SemanticAnalyzerTests
+{
+    private static IReadOnlyList<Diagnostic> Analyze(string source)
+    {
+        var parse = new BslParserService().Parse(source);
+        Assert.True(parse.Success, string.Join("; ", parse.Errors));
+        var module = new AstBuilder().Build(parse.Tree);
+        return new SemanticAnalyzer().Analyze(module);
+    }
+
+    // ───────────── Positive (no diagnostics) ─────────────
+
+    [Fact]
+    public void Assignment_Number_To_Number_Ok()
+        => Assert.Empty(Analyze("Перем X: Число; X = 5;"));
+
+    [Fact]
+    public void Function_Return_Ok()
+        => Assert.Empty(Analyze("Функция F(A: Число): Число Возврат A; КонецФункции"));
+
+    [Fact]
+    public void Higher_Order_Explicit_Types_Ok()
+        => Assert.Empty(Analyze("""
+            Функция Применить(Ф: (Число) => Число, X: Число): Число
+                Возврат Ф(X);
+            КонецФункции
+            Р = Применить((x: Число) => x * 2, 5);
+            """));
+
+    [Fact]
+    public void Lambda_Contextual_Typing_Ok()
+        => Assert.Empty(Analyze("""
+            Функция Применить(Ф: (Число) => Число, X: Число): Число
+                Возврат Ф(X);
+            КонецФункции
+            Р = Применить(x => x * 2, 5);
+            """));
+
+    [Fact]
+    public void Unknown_Identifier_Is_Permissive()
+        => Assert.Empty(Analyze("X = НесуществующийМетод();"));
+
+    [Fact]
+    public void Named_Type_Declarations_Ok()
+        => Assert.Empty(Analyze("Перем X: СправочникСсылка.Товары;"));
+
+    // ───────────── Negative (has diagnostics) ─────────────
+
+    [Fact]
+    public void Assignment_Mismatch_Reported()
+    {
+        var diags = Analyze("Перем X: Число; X = \"строка\";");
+        var d = Assert.Single(diags);
+        Assert.Contains("Cannot assign", d.Message);
+        Assert.Contains("String", d.Message);
+        Assert.Contains("Number", d.Message);
+    }
+
+    [Fact]
+    public void Argument_Mismatch_Reported()
+    {
+        var diags = Analyze("""
+            Функция F(A: Число)
+            КонецФункции
+            F("строка");
+            """);
+        var d = Assert.Single(diags);
+        Assert.Contains("Argument 1", d.Message);
+    }
+
+    [Fact]
+    public void Return_Mismatch_Reported()
+    {
+        var diags = Analyze("Функция F(): Число Возврат \"строка\"; КонецФункции");
+        var d = Assert.Single(diags);
+        Assert.Contains("Return type mismatch", d.Message);
+    }
+
+    [Fact]
+    public void Lambda_Signature_Mismatch_Reported()
+    {
+        var diags = Analyze("""
+            Функция Применить(Ф: (Число) => Число, X: Число): Число
+                Возврат Ф(X);
+            КонецФункции
+            Р = Применить((x: Строка) => x, 5);
+            """);
+        Assert.Contains(diags, d => d.Message.Contains("Argument 1"));
+    }
+
+    [Fact]
+    public void Arithmetic_On_String_Reported()
+    {
+        var diags = Analyze("X = \"abc\" - 5;");
+        var d = Assert.Single(diags);
+        Assert.Contains("requires Number", d.Message);
+    }
+
+    [Fact]
+    public void Named_Types_Are_Distinct()
+    {
+        var diags = Analyze("""
+            Функция F(A: СправочникСсылка.Товары)
+            КонецФункции
+            F(Новый Структура);
+            """);
+        // Новый Структура → NamedType("Структура"); не совпадает с "СправочникСсылка.Товары"
+        Assert.Contains(diags, d => d.Message.Contains("Argument 1"));
+    }
+}

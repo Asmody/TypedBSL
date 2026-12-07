@@ -1,0 +1,35 @@
+# Папки сборки и кеша компиляции
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+
+# Настройки и кеш IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Пакеты и зависимости
+[Pp]ackages/
+*.nupkg
+*.snupkg
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# Результаты тестов и покрытия кода
+[Tt]est[Rr]esult*/
+[Bb]uild[Ll]og.*
+*.coverage
+*.coveragexml
+
+# Временные файлы ОС
+.DS_Store
+Thumbs.db
+
+src/**/Grammar/*.cs
+generated/

@@ -1,0 +1,42 @@
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Compilation.Project;
+using TypedBsl.Compiler.Semantics;
+
+namespace TypedBsl.Compiler.Compilation.Passes;
+
+/// <summary>
+/// Семантический анализ одного модуля.
+///
+/// <see cref="ProjectContext"/> и <c>dispatcherModuleName</c> берутся из
+/// <see cref="PassContext"/> — это позволяет использовать один и тот же
+/// <see cref="CompilationPipeline.CreateDefault"/> в single-file и в project
+/// режимах без пересоздания проходов.
+///
+/// Параметр конструктора <c>project</c> оставлен для обратной совместимости
+/// (используется в <c>ProjectPipeline</c>) и как fallback.
+/// </summary>
+public sealed class SemanticAnalyzePass : IAstPass
+{
+    private readonly ProjectContext? _project;
+
+    public SemanticAnalyzePass(ProjectContext? project = null) => _project = project;
+
+    public string Name => "Semantic Analyze";
+
+    public PassResult Run(ModuleAst module, PassContext context)
+    {
+        var analyzer = new SemanticAnalyzer(
+            strict: context.IsStrict,
+            projectContext: _project ?? context.Project,
+            currentDispatcherModuleName: context.DispatcherModuleName);
+        var diagnostics = analyzer.Analyze(module);
+
+        if (analyzer.RecordMethodCalls.Count > 0)
+            context.Set(new List<RecordMethodCallInfo>(analyzer.RecordMethodCalls));
+
+        if (!analyzer.CrossModuleRecords.IsEmpty)
+            context.Set(analyzer.CrossModuleRecords);
+
+        return new PassResult(module, diagnostics);
+    }
+}

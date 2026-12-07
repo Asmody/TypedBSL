@@ -1,0 +1,106 @@
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Compilation.Passes;
+using TypedBsl.Compiler.Compilation.Project;
+using TypedBsl.Compiler.Lowering;
+using TypedBsl.Compiler.Semantics;
+
+namespace TypedBsl.Compiler.Compilation;
+
+public sealed class CompilationPipeline
+{
+    private readonly IReadOnlyList<IAstPass> _passes;
+
+    public CompilationPipeline(IEnumerable<IAstPass> passes)
+        => _passes = passes.ToList();
+
+    /// <summary>
+    /// Пайплайн по умолчанию. <c>SemanticRecheckPass</c> намеренно НЕ включён:
+    /// lowering-проходы по дизайну теряют типовую информацию (литералы → вызовы
+    /// helper'ов с <c>Unknown</c>, generic → специализации без <c>TypeVar</c>),
+    /// и повторная семантика на lowered AST даёт ложные срабатывания.
+    /// Recheck доступен через <see cref="CreateWithRecheck"/> для отладки самого
+    /// компилятора.
+    /// </summary>
+    public static CompilationPipeline CreateDefault() => new(new IAstPass[]
+    {
+        new ControlCommentApplyPass(),
+        new LetDesugarPass(),
+        new UfcsDesugarPass(),
+        new RecordDesugarPass(),
+        new ResolveModuleContextPass(),
+        new SemanticAnalyzePass(),
+        new RecordResolvePass(),
+        new ContextValidatePass(),
+        new RecordMethodCallDesugarPass(),
+        new EscapeAnalysisPass(),
+        new InlineArrayDesugarPass(),
+        new InlineStructDesugarPass(),
+        new DefunctionalizePass(),
+        new LambdaMaterializerPass(),
+        new RewriteHoFBodiesPass(),
+    });
+
+    /// <summary>
+    /// Debug-вариант: добавляет <c>SemanticRecheckPass</c> в конец. Диагностики
+    /// будут содержать ложные срабатывания на generic и на lowering-выхлопе —
+    /// включать только осознанно, при разработке lowering-проходов.
+    /// </summary>
+    public static CompilationPipeline CreateWithRecheck() => new(new IAstPass[]
+    {
+        new ControlCommentApplyPass(),
+        new LetDesugarPass(),
+        new UfcsDesugarPass(),
+        new RecordDesugarPass(),
+        new ResolveModuleContextPass(),
+        new SemanticAnalyzePass(),
+        new RecordResolvePass(),
+        new ContextValidatePass(),
+        new RecordMethodCallDesugarPass(),
+        new EscapeAnalysisPass(),
+        new InlineArrayDesugarPass(),
+        new InlineStructDesugarPass(),
+        new DefunctionalizePass(),
+        new LambdaMaterializerPass(),
+        new RewriteHoFBodiesPass(),
+        new SemanticRecheckPass(),
+    });
+
+    public PipelineResult Run(
+        ModuleAst module,
+        bool isStrict = false,
+        ModuleKind moduleKind = ModuleKind.Server,
+        string? sourceText = null,
+        ProjectContext? project = null,
+        string? dispatcherModuleName = null)
+    {
+        var ctx = new PassContext(
+            isStrict, moduleKind, sourceText, project, dispatcherModuleName);
+        var allDiagnostics = new List<Diagnostic>();
+        var current = module;
+
+        foreach (var pass in _passes)
+        {
+            PassResult result;
+            try
+            {
+                result = pass.Run(current, ctx);
+            }
+            catch (Exception ex)
+            {
+                allDiagnostics.Add(new Diagnostic(
+                    SourceSpan.None,
+                    $"[internal] Pass '{pass.Name}' threw {ex.GetType().Name}: {ex.Message}",
+                    DiagnosticSeverity.Error));
+                return new PipelineResult(current, allDiagnostics, ctx.ModuleKind);
+            }
+
+            allDiagnostics.AddRange(result.Diagnostics);
+            current = result.Module;
+
+            if (result.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
+                break;
+        }
+
+        return new PipelineResult(current, allDiagnostics, ctx.ModuleKind);
+    }
+}
