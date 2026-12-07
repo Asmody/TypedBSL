@@ -58,12 +58,43 @@ public sealed class BslCodeGenerator
 
         CollectRecordContexts(module);
 
+        // ─── Объединённый эмит: preprocessors + functions + top-level,
+        //     отсортированные по Span.Line. Это решает проблему, что
+        //     `#Область` из начала файла (TopLevelStatements) эмитилась
+        //     в конце (после всех функций).
         var body = new StringBuilder();
-        foreach (var f in module.Declarations) EmitFuncDecl(body, f);
+
+        var allItems = new List<(int Line, int Column, Action<StringBuilder> Emit)>();
+
+        foreach (var f in module.Declarations)
+        {
+            foreach (var p in f.PreprocessorsOrEmpty)
+            {
+                var pre = p;
+                allItems.Add((pre.Span.Line, pre.Span.Column,
+                    sb => EmitStmtCore(sb, pre, 0)));
+            }
+            var fn = f;
+            allItems.Add((fn.Span.Line, fn.Span.Column,
+                sb => EmitFuncDecl(sb, fn)));
+        }
+        foreach (var s in module.TopLevelStatements.Statements)
+        {
+            var st = s;
+            allItems.Add((st.Span.Line, st.Span.Column,
+                sb => EmitStmt(sb, st, 0)));
+        }
+
+        allItems.Sort((a, b) =>
+        {
+            var cmp = a.Line.CompareTo(b.Line);
+            return cmp != 0 ? cmp : a.Column.CompareTo(b.Column);
+        });
 
         var savedContext = _currentContext;
         _currentContext = module.DefaultContext;
-        foreach (var s in module.TopLevelStatements.Statements) EmitStmt(body, s, 0);
+        foreach (var item in allItems)
+            item.Emit(body);
         _currentContext = savedContext;
 
         foreach (var h in _helpers) { body.AppendLine(); body.Append(h); }
@@ -83,14 +114,12 @@ public sealed class BslCodeGenerator
 
         var sb = new StringBuilder();
 
-        // Header-комментарии (лицензия, шапка модуля) — в самом начале output
         if (_comments.Header.Count > 0)
         {
             foreach (var h in _comments.Header) sb.AppendLine(h);
             sb.AppendLine();
         }
 
-        // Leading-комментарии к module variables — перед строкой Перем.
         foreach (var v in module.Variables)
             if (!v.IsExport)
             {
@@ -105,9 +134,12 @@ public sealed class BslCodeGenerator
 
         foreach (var v in module.Variables)
             if (v.IsExport)
-                foreach (var cm in _comments.At(v.Span))
+            {
+                var anchor = new SourceSpan(v.Span.Line, 0, v.Span.EndLine, v.Span.EndColumn);
+                foreach (var cm in _comments.At(anchor))
                     if (cm.Placement == CommentPlacement.LeadingDeclaration)
                         sb.AppendLine(cm.Text);
+            }
 
         var export = module.Variables.Where(v => v.IsExport).Select(v => v.Name).ToList();
         if (export.Count > 0) sb.AppendLine($"Перем {string.Join(", ", export)} Экспорт;");
@@ -125,10 +157,8 @@ public sealed class BslCodeGenerator
 
     private void EmitFuncDeclCore(StringBuilder sb, FuncDeclAst f)
     {
-        // Preprocessors (#Область / #КонецОбласти), привязанные к объявлению,
-        // эмитятся ДО директив и сигнатуры функции.
-        foreach (var p in f.PreprocessorsOrEmpty)
-            EmitStmtCore(sb, p, 0);
+        // Preprocessors НЕ эмитятся здесь — они уже в общем списке Generate
+        // (отсортированы по Span.Line вместе с functions и top-level statements).
 
         var ctxDirective = f.Context.Directive();
         if (_emitDirectives && ctxDirective is not null) sb.AppendLine(ctxDirective);
@@ -553,6 +583,7 @@ public sealed class BslCodeGenerator
             case IdentifierExprAst id:
                 if (!bound.Contains(id.Name)) yield return id.Name;
                 break;
+
             case LambdaExprAst inner:
                 {
                     var innerBound = new HashSet<string>(bound, StringComparer.OrdinalIgnoreCase);
@@ -560,36 +591,51 @@ public sealed class BslCodeGenerator
                     foreach (var n in CollectFreeVariables(inner.Body, innerBound)) yield return n;
                     break;
                 }
+
             case MemberAccessExprAst m:
+                // Cross-module helper: Модуль.__typedbsl_xxx — Модуль не переменная.
+                if (m.Target is IdentifierExprAst
+                    && m.Member.StartsWith("__typedbsl_", StringComparison.Ordinal))
+                    break;
                 foreach (var n in CollectFreeVariables(m.Target, bound)) yield return n;
                 break;
+
             case IndexAccessExprAst ix:
                 foreach (var n in CollectFreeVariables(ix.Target, bound)) yield return n;
                 foreach (var n in CollectFreeVariables(ix.Index, bound)) yield return n;
                 break;
+
             case CallExprAst c:
-                // Target в CallExprAst — имя функции в BSL-семантике, не переменная.
-                // Платформенные функции (Сообщить, СтрШаблон, СтрДлина, ...) не объявлены
-                // в модуле и не должны попадать в captures. Та же логика, что в
-                // Defunctionalizer.Walk и LambdaMaterializer.Walk.
+                // Target в CallExprAst — имя функции (платформенной или
+                // user-defined), не переменная. Не обходим — иначе
+                // `Сообщить(x)` попадёт в captures.
+                //
+                // Ограничение: `Ф(x)` где `Ф` — свободная функциональная
+                // переменная не захватывается. Для inline-лямбд интринсиков
+                // это не критично: `Ф` не бывает в inline-позиции без capture,
+                // а escape-лямбды идут другим путём.
                 if (c.Target is not IdentifierExprAst)
                     foreach (var n in CollectFreeVariables(c.Target, bound)) yield return n;
                 foreach (var a in c.Arguments)
                     if (a is not null)
                         foreach (var n in CollectFreeVariables(a, bound)) yield return n;
                 break;
+
             case BinaryExprAst b:
                 foreach (var n in CollectFreeVariables(b.Left, bound)) yield return n;
                 foreach (var n in CollectFreeVariables(b.Right, bound)) yield return n;
                 break;
+
             case UnaryExprAst u:
                 foreach (var n in CollectFreeVariables(u.Operand, bound)) yield return n;
                 break;
+
             case TernaryExprAst t:
                 foreach (var n in CollectFreeVariables(t.Condition, bound)) yield return n;
                 foreach (var n in CollectFreeVariables(t.Then, bound)) yield return n;
                 foreach (var n in CollectFreeVariables(t.Else, bound)) yield return n;
                 break;
+
             case NewExprAst nn:
                 if (nn.TypeExpr is not null)
                     foreach (var n in CollectFreeVariables(nn.TypeExpr, bound)) yield return n;
@@ -597,6 +643,7 @@ public sealed class BslCodeGenerator
                     if (a is not null)
                         foreach (var n in CollectFreeVariables(a, bound)) yield return n;
                 break;
+
             case WaitExprAst w:
                 foreach (var n in CollectFreeVariables(w.Operand, bound)) yield return n;
                 break;

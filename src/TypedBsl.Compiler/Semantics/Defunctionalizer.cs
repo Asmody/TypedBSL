@@ -745,6 +745,12 @@ public sealed class Defunctionalizer
                 if (!bound.Contains(id.Name) && seen.Add(id.Name)) result.Add(id.Name);
                 break;
             case MemberAccessExprAst m:
+                // Cross-module helper: Модуль.__typedbsl_xxx — Модуль не переменная.
+                // Развёрнуто в RecordMethodCallDesugarPass: `e.IsAdult()` →
+                // `Модели.__typedbsl_record_Employee_IsAdult(e)`. Target — модуль.
+                if (m.Target is IdentifierExprAst
+                    && m.Member.StartsWith("__typedbsl_", StringComparison.Ordinal))
+                    break;
                 Walk(m.Target, bound, result, seen);
                 break;
             case IndexAccessExprAst ix:

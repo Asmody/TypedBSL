@@ -207,6 +207,8 @@ public sealed class CommentCapturePass : IAstPass
     {
         foreach (var v in module.Variables)
         {
+            // Line-based anchor: VarDeclAst.Span указывает на имя (2:6),
+            // а комментарий привязывается к началу строки (2:0).
             var anchor = new SourceSpan(v.Span.Line, 0, v.Span.EndLine, v.Span.EndColumn);
             all.Add(anchor);
             decls.Add(anchor);
@@ -218,6 +220,16 @@ public sealed class CommentCapturePass : IAstPass
             decls.Add(r.Span);
             stmts.Add(r.Span);
             foreach (var f in r.Fields) all.Add(f.Span);
+
+            foreach (var method in r.MethodsOrEmpty)
+            {
+                all.Add(method.Span);
+                decls.Add(method.Span);
+                stmts.Add(method.Span);
+                foreach (var p in method.Params) all.Add(p.Span);
+                foreach (var lv in method.LocalVars) all.Add(lv.Span);
+                CollectStmt(method.Body, all, stmts);
+            }
         }
         foreach (var f in module.Declarations)
         {

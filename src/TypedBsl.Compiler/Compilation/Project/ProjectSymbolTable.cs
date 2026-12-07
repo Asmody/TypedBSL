@@ -211,26 +211,34 @@ public sealed class ProjectSymbolTable
 
                 var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
 
-                // Резолвим bounds в Type (для generic-функций с <T: Число> и т.п.).
-                // Bound резолвится без typeVars — MVP: bound не может ссылаться на другой typeVar.
+                // Bounds generic-параметров: <T: Число> → { "T": Number }
                 Dictionary<string, BslType>? typeVarBounds = null;
                 if (f.GenericParamBoundsOrEmpty.Count > 0)
                 {
                     typeVarBounds = new Dictionary<string, BslType>(StringComparer.Ordinal);
-                    foreach (var (name, boundRef) in f.GenericParamBoundsOrEmpty)
-                        typeVarBounds[name] = Resolve(boundRef, m.Name, m.Usings, typeVars: null);
+                    foreach (var (bname, boundRef) in f.GenericParamBoundsOrEmpty)
+                        typeVarBounds[bname] = Resolve(boundRef, m.Name, m.Usings, typeVars: null);
                 }
 
                 var paramTypes = f.Params
-                    .Select(p => typeVars.Count > 0
-                        ? TypeConversion.FromRefWithTypeVars(p.Type, typeVars, typeVarBounds)
-                        : TypeConversion.FromRef(p.Type))
+                    .Select(p => Resolve(p.Type, m.Name, m.Usings, typeVars))
                     .ToArray();
                 var returnType = f.IsFunction
-                    ? (typeVars.Count > 0
-                        ? TypeConversion.FromRefWithTypeVars(f.ReturnType, typeVars, typeVarBounds)
-                        : TypeConversion.FromRef(f.ReturnType))
+                    ? Resolve(f.ReturnType, m.Name, m.Usings, typeVars)
                     : BslType.Undefined;
+
+                // Если функция generic — типы содержат TypeVarType("T", bound).
+                // Пересобираем через FromRefWithTypeVars, чтобы захватить bounds.
+                if (typeVars.Count > 0)
+                {
+                    paramTypes = f.Params
+                        .Select(p => TypeConversion.FromRefWithTypeVars(p.Type, typeVars, typeVarBounds))
+                        .ToArray();
+                    returnType = f.IsFunction
+                        ? TypeConversion.FromRefWithTypeVars(f.ReturnType, typeVars, typeVarBounds)
+                        : BslType.Undefined;
+                }
+
                 moduleSyms[f.Name] = new FunctionType(paramTypes, returnType);
                 exp.Add(f.Name);
             }

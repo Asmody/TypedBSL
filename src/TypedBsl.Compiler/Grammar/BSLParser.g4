@@ -26,7 +26,7 @@ options {
 }
 
 // ROOT
-file: shebang? moduleAnnotations? preprocessor* moduleVars? preprocessor* recordDeclaration* (fileCodeBlockBeforeSub subs)? fileCodeBlock EOF;
+file: shebang? moduleAnnotations? preprocessor* moduleVars? preprocessor* (recordDeclaration | preprocessor)* (fileCodeBlockBeforeSub subs)? fileCodeBlock EOF;
 
 // moduleAnnotations
 preproc_native   : HASH PREPROC_NATIVE;

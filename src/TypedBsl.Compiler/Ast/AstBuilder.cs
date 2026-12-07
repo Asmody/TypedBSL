@@ -151,7 +151,22 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
         BSLParser.SubCodeBlockContext? body,
         bool isFunction)
     {
-        var span = SpanOf(spanCtx);
+        // Span функции — от PROCEDURE_KEYWORD/FUNCTION_KEYWORD до
+        // ENDPROCEDURE_KEYWORD/ENDFUNCTION_KEYWORD. НЕ от spanCtx.Start:
+        // preprocessors (#Область, #КонецОбласти) перед функцией входят в
+        // procDeclaration, и spanCtx.Start указывает на них. Это ломает
+        // сортировку preprocessors+functions по Line в codegen.
+        var keywordToken = (Antlr4.Runtime.IToken?)proc?.PROCEDURE_KEYWORD()?.Symbol
+            ?? func?.FUNCTION_KEYWORD()?.Symbol;
+
+        var span = keywordToken is null
+            ? SpanOf(spanCtx)
+            : new SourceSpan(
+                keywordToken.Line, keywordToken.Column,
+                spanCtx.Stop?.Line ?? keywordToken.Line,
+                (spanCtx.Stop?.Column ?? keywordToken.Column)
+                    + (spanCtx.Stop?.Text?.Length ?? 0));
+
         var name = (proc?.subName() ?? func?.subName())!.GetText();
         var paramList = proc?.paramList() ?? func?.paramList();
         var parameters = paramList is not null ? CollectParams(paramList) : Array.Empty<ParamAst>();
