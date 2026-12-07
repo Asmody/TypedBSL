@@ -48,8 +48,6 @@ jobs:
 
       - name: Prepare for GitHub Pages
         run: |
-          # StaticWebAssetBasePath в csproj переносит wwwroot под /TypedBSL/.
-          # Ищем index.html в стандартных местах в порядке вероятности.
           if [ -f publish/wwwroot/TypedBSL/index.html ]; then
             WWWROOT=publish/wwwroot/TypedBSL
           elif [ -f publish/wwwroot/index.html ]; then
@@ -64,9 +62,15 @@ jobs:
           echo "Using WWWROOT=$WWWROOT"
           echo "WWWROOT=$WWWROOT" >> $GITHUB_ENV
 
+          # StaticWebAssetBasePath переносит файлы под /TypedBSL/, но не
+          # переписывает <base href> в index.html. Патчим явно.
+          sed -i 's|<base href="/" />|<base href="/TypedBSL/" />|' "$WWWROOT/index.html"
+          echo "Patched base href:"
+          grep '<base href' "$WWWROOT/index.html"
+
           cp "$WWWROOT/index.html" "$WWWROOT/404.html"
           touch "$WWWROOT/.nojekyll"
-          
+                    
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ env.WWWROOT }}
