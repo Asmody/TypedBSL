@@ -56,7 +56,7 @@ jobs:
           path: ./typedbsl-${{ github.ref_name }}-${{ matrix.rid }}.${{ matrix.archive }}
 
   create-release:
-    needs: [build-cli, publish-nuget]
+    needs: [build-cli]
     runs-on: ubuntu-latest
 
     steps:
