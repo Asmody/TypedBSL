@@ -48,7 +48,11 @@ jobs:
 
       - name: Prepare for GitHub Pages
         run: |
-          if [ -f publish/wwwroot/index.html ]; then
+          # StaticWebAssetBasePath в csproj переносит wwwroot под /TypedBSL/.
+          # Ищем index.html в стандартных местах в порядке вероятности.
+          if [ -f publish/wwwroot/TypedBSL/index.html ]; then
+            WWWROOT=publish/wwwroot/TypedBSL
+          elif [ -f publish/wwwroot/index.html ]; then
             WWWROOT=publish/wwwroot
           elif [ -f publish/index.html ]; then
             WWWROOT=publish
@@ -62,7 +66,7 @@ jobs:
 
           cp "$WWWROOT/index.html" "$WWWROOT/404.html"
           touch "$WWWROOT/.nojekyll"
-
+          
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ env.WWWROOT }}
