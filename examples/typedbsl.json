@@ -4,6 +4,7 @@
         { "file": "common/Модели.tbsl",     "kind": "server-common", "name": "Модели" },
         { "file": "common/Коллекции.tbsl",  "kind": "server-common", "name": "Коллекции" },
         { "file": "common/Сотрудники.tbsl", "kind": "server-common", "name": "Сотрудники" },
+        { "file": "common/Отчёты.tbsl",     "kind": "server-common", "name": "Отчёты" },
         { "file": "forms/Форма.tbsl",       "kind": "form",          "name": "Форма" }
     ]
 }
