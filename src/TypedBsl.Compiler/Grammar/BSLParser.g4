@@ -150,8 +150,8 @@ annotationParamValue
 qualifiedName    : IDENTIFIER (DOT IDENTIFIER)*;
 
 typeArgs         : '<' typeExprList '>';
-typeParams       : '<' IDENTIFIER (COMMA IDENTIFIER)* '>';
-
+typeParams       : '<' typeParam (COMMA typeParam)* '>';
+typeParam        : IDENTIFIER (COLON typeExpr)?;
 typeExpr         : qualifiedName typeArgs?
                  | LPAREN typeExprList? RPAREN ARROW typeExpr
                  | LBRACE structTypeFieldList? RBRACE

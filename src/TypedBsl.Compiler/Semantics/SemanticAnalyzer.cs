@@ -152,11 +152,13 @@ public sealed class SemanticAnalyzer
             }
 
             var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
+            var typeVarBounds = ResolveGenericBounds(f);
+
             var paramTypes = f.Params
-                .Select(p => ResolveTypeRef(p.Type, _moduleScope, typeVars))
+                .Select(p => ResolveTypeRef(p.Type, _moduleScope, typeVars, typeVarBounds))
                 .ToArray();
             var returnType = f.IsFunction
-                ? ResolveTypeRef(f.ReturnType, _moduleScope, typeVars)
+                ? ResolveTypeRef(f.ReturnType, _moduleScope, typeVars, typeVarBounds)
                 : Type.Undefined;
             var ft = new FunctionType(paramTypes, returnType);
             if (!_moduleScope.TryDeclare(f.Name, ft, SymbolKind.Function))
@@ -170,22 +172,23 @@ public sealed class SemanticAnalyzer
     {
         var scope = new Scope(_moduleScope);
         var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
+        var typeVarBounds = ResolveGenericBounds(f);
 
         foreach (var p in f.Params)
         {
-            var t = ResolveTypeRef(p.Type, _moduleScope, typeVars);
+            var t = ResolveTypeRef(p.Type, _moduleScope, typeVars, typeVarBounds);
             if (!scope.TryDeclare(p.Name, t, SymbolKind.Parameter))
                 Error(p.Span, $"Duplicate parameter '{p.Name}'");
         }
         foreach (var v in f.LocalVars)
         {
-            var t = ResolveTypeRef(v.Type, _moduleScope, typeVars);
+            var t = ResolveTypeRef(v.Type, _moduleScope, typeVars, typeVarBounds);
             if (!scope.TryDeclare(v.Name, t, SymbolKind.Variable))
                 Error(v.Span, $"Duplicate local variable '{v.Name}'");
         }
 
         var returnType = f.IsFunction
-            ? ResolveTypeRef(f.ReturnType, _moduleScope, typeVars)
+            ? ResolveTypeRef(f.ReturnType, _moduleScope, typeVars, typeVarBounds)
             : Type.Undefined;
 
         CheckBlock(f.Body, scope, returnType);
@@ -370,28 +373,35 @@ public sealed class SemanticAnalyzer
     /// пока не разрешаются — это ограничение этапа 1, задокументировано в бэклоге.
     /// </summary>
     private Type ResolveTypeRef(
-        TypeRef? tref, Scope scope, IReadOnlySet<string>? typeVars = null)
+        TypeRef? tref,
+        Scope scope,
+        IReadOnlySet<string>? typeVars = null,
+        IReadOnlyDictionary<string, Type>? typeVarBounds = null)
     {
         if (tref is NamedTypeRef named)
         {
             var name = named.Name.ToString();
             if (typeVars is not null && typeVars.Contains(name))
-                return new TypeVarType(name);
+            {
+                var bound = typeVarBounds is not null && typeVarBounds.TryGetValue(name, out var b)
+                    ? b
+                    : null;
+                return new TypeVarType(name, bound);
+            }
 
-            // Параметризованный Массив<Inner> — рекурсивно
+            // Параметризованный Массив<Inner>
             if (name.Equals("Массив", StringComparison.OrdinalIgnoreCase)
                 && named.TypeArgsOrEmpty.Count == 1)
             {
-                var inner = ResolveTypeRef(named.TypeArgsOrEmpty[0], scope, typeVars);
+                var inner = ResolveTypeRef(named.TypeArgsOrEmpty[0], scope, typeVars, typeVarBounds);
                 return new ArrayType(inner);
             }
 
-            // Локальный Record
             var sym = scope.Lookup(name);
             if (sym is not null && sym.Kind == SymbolKind.Record)
                 return sym.Type;
 
-            // Cross-module Record через #Использовать
+            // Cross-module Record через импорты
             if (_projectContext?.Symbols is not null && _currentModuleName is not null)
             {
                 var resolution = _projectContext.Symbols.ResolveUnqualified(
@@ -402,8 +412,28 @@ public sealed class SemanticAnalyzer
             }
         }
         return typeVars is not null
-            ? TypeConversion.FromRefWithTypeVars(tref, typeVars)
+            ? TypeConversion.FromRefWithTypeVars(tref, typeVars, typeVarBounds)
             : TypeConversion.FromRef(tref);
+    }
+
+    /// <summary>
+    /// Резолвит bounds generic-параметров функции в словарь имя → Type.
+    /// Bound резолвится БЕЗ typeVars: в MVP bound не может ссылаться на другой
+    /// typeVar (<c>&lt;T: U&gt;</c> — не поддерживается).
+    ///
+    /// Возвращает <c>null</c>, если bounds нет — чтобы не выделять пустой словарь.
+    /// </summary>
+    private Dictionary<string, Type>? ResolveGenericBounds(FuncDeclAst f)
+    {
+        if (f.GenericParamBoundsOrEmpty.Count == 0) return null;
+        var result = new Dictionary<string, Type>(StringComparer.Ordinal);
+        foreach (var (name, boundRef) in f.GenericParamBoundsOrEmpty)
+        {
+            // Bound резолвится в _moduleScope без typeVars.
+            // Например, <T: Число> → Type.Number; <T: Point> → RecordType(Point).
+            result[name] = ResolveTypeRef(boundRef, _moduleScope, typeVars: null);
+        }
+        return result;
     }
 
     private Type ResolveTypeRefWithRecords(
@@ -482,15 +512,28 @@ public sealed class SemanticAnalyzer
     {
         var target = TypeOf(m.Target, scope);
 
-        // Record: nominal-поля
+        // TypeVar: раскрываем bound. Если нет bound — ошибка (member access
+        // на неизвестном типе невозможен, нужен bound-Record/Struct).
+        if (target is TypeVarType tv)
+        {
+            if (tv.Bound is null)
+            {
+                TypeErrorOrWarn(m.Span,
+                    $"Доступ к члену '{m.Member}' на обобщённом параметре без bound. " +
+                    $"Добавьте bound (например, '<{tv.Name}: RecordName>').");
+                return Type.Unknown;
+            }
+            target = tv.Bound;
+        }
+
         if (target is RecordType rt)
         {
             var field = rt.GetField(m.Member);
             if (field is not null) return field.Type;
 
-            var _msg = $"Record '{rt.Name}' has no field '{m.Member}'.";
-            if (_strict) Error(m.Span, _msg);
-            else Warn(m.Span, _msg + " (non-strict: use --strict to fail on this)");
+            var msg = $"Record '{rt.Name}' has no field '{m.Member}'.";
+            if (_strict) Error(m.Span, msg);
+            else Warn(m.Span, msg + " (non-strict: use --strict to fail on this)");
             return Type.Unknown;
         }
 
@@ -503,10 +546,10 @@ public sealed class SemanticAnalyzer
         if (st.HasUnknownFields)
             return Type.Unknown;
 
-        var msg = $"Структура не имеет поля '{m.Member}'. " +
-                  "Объявите переменную как 'Перем X: Структура' для динамического доступа.";
-        if (_strict) Error(m.Span, msg);
-        else Warn(m.Span, msg + " (non-strict: use --strict to fail on this)");
+        var msg2 = $"Структура не имеет поля '{m.Member}'. " +
+                   "Объявите переменную как 'Перем X: Структура' для динамического доступа.";
+        if (_strict) Error(m.Span, msg2);
+        else Warn(m.Span, msg2 + " (non-strict: use --strict to fail on this)");
         return Type.Unknown;
     }
 
@@ -593,6 +636,19 @@ public sealed class SemanticAnalyzer
         if (c.Target is MemberAccessExprAst m)
         {
             var objType = TypeOf(m.Target, scope);
+
+            // TypeVar: раскрываем bound для вызова метода/поля-функции на T
+            if (objType is TypeVarType tv)
+            {
+                if (tv.Bound is null)
+                {
+                    TypeErrorOrWarn(c.Span,
+                        $"Вызов '{m.Member}' на обобщённом параметре без bound. " +
+                        $"Добавьте bound (например, '<{tv.Name}: RecordName>').");
+                    return Type.Unknown;
+                }
+                objType = tv.Bound;
+            }
 
             // Record: метод или поле
             if (objType is RecordType rt)
@@ -882,43 +938,91 @@ public sealed class SemanticAnalyzer
         var l = TypeOf(b.Left, scope);
         var r = TypeOf(b.Right, scope);
 
+        // Раскрываем bound'ы TypeVar'ов
+        var lEff = ExpandBound(l);
+        var rEff = ExpandBound(r);
+
+        // TypeVar без bound — операция недопустима
+        if ((l is TypeVarType && lEff is null)
+            || (r is TypeVarType && rEff is null))
+        {
+            TypeErrorOrWarn(b.Span,
+                $"Операция '{b.Op}' с обобщённым параметром без bound. " +
+                "Добавьте bound (например, '<T: Число>') " +
+                "или не используйте операцию в generic-функции.");
+            return Type.Unknown;
+        }
+
+        // Логические и сравнительные — всегда Boolean
         if (b.Op is BinaryOp.And or BinaryOp.Or
             or BinaryOp.Eq or BinaryOp.Neq
             or BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Lte or BinaryOp.Gte)
             return Type.Boolean;
 
-        // Generic TypeVar в арифметике: без bound (T: Число) нельзя гарантировать,
-        // что операция валидна для всех T. Так, Map<T, R> не должен делать X + 1
-        // (T может быть Строкой, Датой, чем угодно).
-        if (l is TypeVarType || r is TypeVarType)
-        {
-            TypeErrorOrWarn(b.Span,
-                $"Арифметическая операция '{b.Op}' с обобщённым параметром " +
-                $"'{l}' или '{r}'. Добавьте bound (например, '<T: Число>') " +
-                "или не используйте операцию в generic-функции.");
+        // Safety: если раскрытие вернуло null (не должно случаться после
+        // проверки выше), дальше не идём
+        if (lEff is null || rEff is null)
             return Type.Unknown;
-        }
 
         if (b.Op == BinaryOp.Add)
         {
-            if (l is UnknownType || r is UnknownType) return Type.Unknown;
-            if (l is PrimitiveType { Kind: PrimitiveKind.Number } && r is PrimitiveType { Kind: PrimitiveKind.Number })
+            if (lEff is UnknownType || rEff is UnknownType) return Type.Unknown;
+            if (lEff is PrimitiveType { Kind: PrimitiveKind.Number }
+                && rEff is PrimitiveType { Kind: PrimitiveKind.Number })
                 return Type.Number;
-            if (l is PrimitiveType { Kind: PrimitiveKind.String } || r is PrimitiveType { Kind: PrimitiveKind.String })
+            if (lEff is PrimitiveType { Kind: PrimitiveKind.String }
+                || rEff is PrimitiveType { Kind: PrimitiveKind.String })
                 return Type.String;
+
+            // TypeVar с bound, несовместимым с арифметикой (например, T: Point + 1).
+            // Для non-TypeVar оставляем permissive-поведение (Unknown) — как было.
+            if (l is TypeVarType || r is TypeVarType)
+            {
+                Error(b.Span,
+                    $"Operator '+' requires Number or String operands, " +
+                    $"got '{lEff}' and '{rEff}'");
+            }
             return Type.Unknown;
         }
 
-        if (l is UnknownType || r is UnknownType) return Type.Unknown;
-        if (l is PrimitiveType { Kind: PrimitiveKind.Number } && r is PrimitiveType { Kind: PrimitiveKind.Number })
+        if (lEff is UnknownType || rEff is UnknownType) return Type.Unknown;
+        if (lEff is PrimitiveType { Kind: PrimitiveKind.Number }
+            && rEff is PrimitiveType { Kind: PrimitiveKind.Number })
             return Type.Number;
-        Error(b.Span, $"Operator '{b.Op}' requires Number operands, got '{l}' and '{r}'");
+        Error(b.Span, $"Operator '{b.Op}' requires Number operands, " +
+                      $"got '{lEff}' and '{rEff}'");
         return Type.Unknown;
+    }
+
+    /// <summary>
+    /// Раскрывает TypeVar до его bound'а. Если bound отсутствует — возвращает
+    /// <c>null</c> (операция на таком T запрещена). Non-TypeVar проходит как есть.
+    ///
+    /// Bound в MVP не может быть TypeVar'ом, но цикл на всякий случай: если
+    /// когда-нибудь появится <c>&lt;T: U&gt;</c>, раскрытие пойдёт рекурсивно.
+    /// </summary>
+    private static Type? ExpandBound(Type t)
+    {
+        while (t is TypeVarType tv)
+        {
+            if (tv.Bound is null) return null;
+            t = tv.Bound;
+        }
+        return t;
     }
 
     private Type TypeOfUnary(UnaryExprAst u, Scope scope)
     {
         var operand = TypeOf(u.Operand, scope);
+
+        if (operand is TypeVarType && ExpandBound(operand) is null)
+        {
+            TypeErrorOrWarn(u.Span,
+                $"Унарная операция '{u.Op}' с обобщённым параметром без bound. " +
+                "Добавьте bound (например, '<T: Число>').");
+            return Type.Unknown;
+        }
+
         return u.Op switch
         {
             UnaryOp.Not => Type.Boolean,

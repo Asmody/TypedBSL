@@ -18,8 +18,18 @@ public static class TypeCompat
         if (target is UnknownType || value is UnknownType) return true;
         if (target == value) return true;
 
-        // TypeVar совместим только с тем же TypeVar (record-равенство сработало выше)
-        // или с Unknown (сработало выше). Всё остальное — нет.
+        // TypeVar с bound ковариантен своему bound'у:
+        //   T: Bound ⊑ Bound
+        // Обратное неверно: Bound ⊄ T: Bound (нельзя положить произвольный
+        // Point в слот T: Point — T может быть более узким подтипом).
+        //
+        // Unwrap делаем до общего TypeVar-guard'а, иначе он сработает раньше
+        // и вернёт false для T: Point против Point.
+        if (value is TypeVarType { Bound: not null } vtv)
+            return IsCompatible(target, vtv.Bound);
+
+        // TypeVar без bound или в позиции target — несовместим со всем,
+        // кроме самого себя (record-равенство сработало выше) и Unknown.
         if (target is TypeVarType || value is TypeVarType) return false;
 
         if (target is FunctionType ft && value is FunctionType fv)
@@ -34,7 +44,6 @@ public static class TypeCompat
 
         // ───────────── Record ─────────────
 
-        // Record ↔ Record: nominal identity по имени, затем проверка полей
         if (target is RecordType rt && value is RecordType rv)
         {
             if (!rt.Name.Equals(rv.Name, StringComparison.OrdinalIgnoreCase))
@@ -48,7 +57,6 @@ public static class TypeCompat
             return true;
         }
 
-        // Record ⊑ StructType (record — расширение структуры, однонаправленно)
         if (target is StructType stRec && value is RecordType rvRec)
         {
             foreach (var (k, tt) in stRec.Fields)
@@ -60,16 +68,13 @@ public static class TypeCompat
             return true;
         }
 
-        // StructType ⊑ RecordType — НЕТ (обычная структура не является record'ом)
         if (target is RecordType && value is StructType) return false;
 
-        // Record ⊑ NamedType("Структура")
         if (target is NamedType nts_rec
             && nts_rec.QualifiedName == "Структура"
             && value is RecordType)
             return true;
 
-        // NamedType("Структура") ⊑ RecordType — НЕТ
         if (target is RecordType
             && value is NamedType nvs_rec
             && nvs_rec.QualifiedName == "Структура")

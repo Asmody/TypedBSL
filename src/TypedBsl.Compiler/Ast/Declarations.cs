@@ -25,19 +25,29 @@ public sealed record FuncDeclAst(
     IReadOnlyList<string> CompilerDirectives,
     MethodContext Context = MethodContext.Unknown,
     IReadOnlyList<string>? GenericParams = null,
-    IReadOnlyList<StmtAst>? Preprocessors = null) : AstNode(Span)
+    IReadOnlyList<StmtAst>? Preprocessors = null,
+    IReadOnlyDictionary<string, TypeRef>? GenericParamBounds = null) : AstNode(Span)
 {
     public IReadOnlyList<string> GenericParamsOrEmpty
         => GenericParams ?? Array.Empty<string>();
 
     /// <summary>
-    /// Preprocessor-директивы перед объявлением функции (#Область, #КонецОбласти).
-    /// Извлекаются из procDeclaration/funcDeclaration, потому что BSL-грамматика
-    /// относит их к объявлению функции, а не к предыдущему блоку.
-    /// Эмитятся codegen'ом <b>перед</b> сигнатурой функции.
+    /// Preprocessors (#Область / #КонецОбласти перед объявлением функции).
+    /// Эмитятся codegen'ом перед сигнатурой.
     /// </summary>
     public IReadOnlyList<StmtAst> PreprocessorsOrEmpty
         => Preprocessors ?? Array.Empty<StmtAst>();
+
+    /// <summary>
+    /// Bounds для generic-параметров: <c>{ "T" -> TypeRef(Число) }</c> для
+    /// <c>Функция Id&lt;T: Число&gt;(X: T): T</c>. Параметры без bound'а
+    /// в словаре отсутствуют (не null-значение).
+    /// </summary>
+    public IReadOnlyDictionary<string, TypeRef> GenericParamBoundsOrEmpty
+        => GenericParamBounds ?? EmptyBounds;
+
+    private static readonly IReadOnlyDictionary<string, TypeRef> EmptyBounds
+        = new Dictionary<string, TypeRef>();
 }
 
 public sealed record ModuleAst(

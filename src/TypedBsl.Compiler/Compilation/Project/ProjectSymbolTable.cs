@@ -210,11 +210,26 @@ public sealed class ProjectSymbolTable
                 if (!f.IsExport) continue;
 
                 var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
+
+                // Резолвим bounds в Type (для generic-функций с <T: Число> и т.п.).
+                // Bound резолвится без typeVars — MVP: bound не может ссылаться на другой typeVar.
+                Dictionary<string, BslType>? typeVarBounds = null;
+                if (f.GenericParamBoundsOrEmpty.Count > 0)
+                {
+                    typeVarBounds = new Dictionary<string, BslType>(StringComparer.Ordinal);
+                    foreach (var (name, boundRef) in f.GenericParamBoundsOrEmpty)
+                        typeVarBounds[name] = Resolve(boundRef, m.Name, m.Usings, typeVars: null);
+                }
+
                 var paramTypes = f.Params
-                    .Select(p => Resolve(p.Type, m.Name, m.Usings, typeVars))
+                    .Select(p => typeVars.Count > 0
+                        ? TypeConversion.FromRefWithTypeVars(p.Type, typeVars, typeVarBounds)
+                        : TypeConversion.FromRef(p.Type))
                     .ToArray();
                 var returnType = f.IsFunction
-                    ? Resolve(f.ReturnType, m.Name, m.Usings, typeVars)
+                    ? (typeVars.Count > 0
+                        ? TypeConversion.FromRefWithTypeVars(f.ReturnType, typeVars, typeVarBounds)
+                        : TypeConversion.FromRef(f.ReturnType))
                     : BslType.Undefined;
                 moduleSyms[f.Name] = new FunctionType(paramTypes, returnType);
                 exp.Add(f.Name);

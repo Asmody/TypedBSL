@@ -56,23 +56,26 @@ public static class TypeConversion
         };
 
     /// <summary>
-    /// Как <see cref="FromRef"/>, но с учётом generic-параметров функции:
-    /// имя из <paramref name="typeVars"/> трактуется как <see cref="TypeVarType"/>.
-    /// Используется в <c>SemanticAnalyzer.CollectModuleDeclarations</c> для
-    /// generic-функций и в проверке их тел.
+    /// Как <see cref="FromRef"/>, но с учётом generic-параметров функции.
+    /// Имя из <paramref name="typeVars"/> → <see cref="TypeVarType"/> с bound'ом
+    /// из <paramref name="typeVarBounds"/> (если есть). Bound резолвится
+    /// вызывающим кодом (SemanticAnalyzer или ProjectSymbolTable) до вызова.
     /// </summary>
-    public static Type FromRefWithTypeVars(TypeRef? tref, IReadOnlySet<string> typeVars)
+    public static Type FromRefWithTypeVars(
+        TypeRef? tref,
+        IReadOnlySet<string> typeVars,
+        IReadOnlyDictionary<string, Type>? typeVarBounds = null)
         => tref switch
         {
             null => Type.Unknown,
-            NamedTypeRef n => MapNamedWithTypeVars(n, typeVars),
+            NamedTypeRef n => MapNamedWithTypeVars(n, typeVars, typeVarBounds),
             FunctionTypeRef f => new FunctionType(
-                f.Parameters.Select(p => FromRefWithTypeVars(p, typeVars)).ToArray(),
-                FromRefWithTypeVars(f.Return, typeVars)),
+                f.Parameters.Select(p => FromRefWithTypeVars(p, typeVars, typeVarBounds)).ToArray(),
+                FromRefWithTypeVars(f.Return, typeVars, typeVarBounds)),
             StructTypeRef s => new StructType(
                 s.Fields.ToDictionary(
                     kv => kv.Key,
-                    kv => FromRefWithTypeVars(kv.Value, typeVars),
+                    kv => FromRefWithTypeVars(kv.Value, typeVars, typeVarBounds),
                     StringComparer.Ordinal)),
             _ => Type.Unknown,
         };
@@ -82,22 +85,29 @@ public static class TypeConversion
         var name = n.Name.ToString();
         var args = n.TypeArgsOrEmpty;
 
-        // Массив<T> — единственный параметризованный тип в MVP
         if (name == "Массив" && args.Count == 1)
             return new ArrayType(FromRef(args[0]));
 
         return MapNamed(name);
     }
 
-    private static Type MapNamedWithTypeVars(NamedTypeRef n, IReadOnlySet<string> typeVars)
+    private static Type MapNamedWithTypeVars(
+        NamedTypeRef n,
+        IReadOnlySet<string> typeVars,
+        IReadOnlyDictionary<string, Type>? typeVarBounds)
     {
         var name = n.Name.ToString();
         if (typeVars.Contains(name))
-            return new TypeVarType(name);
+        {
+            var bound = typeVarBounds is not null && typeVarBounds.TryGetValue(name, out var b)
+                ? b
+                : null;
+            return new TypeVarType(name, bound);
+        }
 
         var args = n.TypeArgsOrEmpty;
         if (name == "Массив" && args.Count == 1)
-            return new ArrayType(FromRefWithTypeVars(args[0], typeVars));
+            return new ArrayType(FromRefWithTypeVars(args[0], typeVars, typeVarBounds));
 
         return MapNamed(name);
     }
@@ -114,9 +124,9 @@ public static class TypeConversion
     };
 
     /// <summary>
-    /// Парсит имя типа из JSON-таблицы (или любого внешнего источника).
+    /// Парсит имя типа из внешнего источника (platform-functions.json).
     /// "Любое" / "Any" → <see cref="Type.Unknown"/> (нет проверки).
-    /// Остальные имена — как в <see cref="MapNamed"/>.
+    /// Остальные имена — как в аннотациях (<see cref="MapNamed"/>).
     /// </summary>
     public static Type FromName(string name)
     {

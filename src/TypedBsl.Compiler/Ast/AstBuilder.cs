@@ -179,12 +179,24 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
             foreach (var p in fps)
                 if (Visit(p) is StmtAst st) preprocessors.Add(st);
 
-        // Generic-параметры <T, R>
+        // Generic-параметры <T, R: Строка>
         var genericParams = new List<string>();
-        if (proc?.typeParams() is { } ptp)
-            foreach (var id in ptp.IDENTIFIER()) genericParams.Add(id.GetText());
-        if (func?.typeParams() is { } ftp)
-            foreach (var id in ftp.IDENTIFIER()) genericParams.Add(id.GetText());
+        var genericBounds = new Dictionary<string, TypeRef>(StringComparer.Ordinal);
+
+        void CollectTypeParams(BSLParser.TypeParamsContext? tp)
+        {
+            if (tp is null) return;
+            foreach (var p in tp.typeParam())
+            {
+                var pname = p.IDENTIFIER().GetText();
+                genericParams.Add(pname);
+                if (p.typeExpr() is { } boundCtx && Visit(boundCtx) is TypeRef bound)
+                    genericBounds[pname] = bound;
+            }
+        }
+
+        CollectTypeParams(proc?.typeParams());
+        CollectTypeParams(func?.typeParams());
 
         // Контекст исполнения из директив
         var context = MethodContext.Unknown;
@@ -209,7 +221,8 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
             isFunction, isExport, isAsync, directives,
             Context: context,
             GenericParams: genericParams.Count > 0 ? genericParams : null,
-            Preprocessors: preprocessors.Count > 0 ? preprocessors : null);
+            Preprocessors: preprocessors.Count > 0 ? preprocessors : null,
+            GenericParamBounds: genericBounds.Count > 0 ? genericBounds : null);
     }
 
     private IReadOnlyList<ParamAst> CollectParams(BSLParser.ParamListContext paramList)

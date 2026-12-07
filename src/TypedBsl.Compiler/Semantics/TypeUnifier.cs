@@ -1,23 +1,19 @@
 namespace TypedBsl.Compiler.Semantics;
 
-/// <summary>
-/// Унификация generic-типа (pattern с <see cref="TypeVarType"/>) против
-/// конкретного типа (actual). Работает в рамках одного вызова функции:
-/// substitution никогда не сохраняется в scope, каждый вызов — чистый.
-/// </summary>
 public static class TypeUnifier
 {
-    /// <summary>
-    /// Дописать в <paramref name="subst"/> биндинги, необходимые для унификации.
-    /// Возвращает <c>false</c> при конфликте (например, <c>T</c> уже связан с
-    /// <c>Число</c>, а actual — <c>Строка</c>).
-    /// </summary>
     public static bool TryUnifyInto(
         Dictionary<string, Type> subst, Type pattern, Type actual)
     {
         switch (pattern)
         {
             case TypeVarType tv:
+                // Bound-проверка: actual должен быть совместим с bound.
+                // Unify(TypeVar("T", Number), Number) → {T: Number}
+                // Unify(TypeVar("T", Number), String) → false (Error)
+                // Unify(TypeVar("T", null), X) → {T: X} — как раньше
+                if (tv.Bound is not null && !TypeCompat.IsCompatible(tv.Bound, actual))
+                    return false;
                 if (subst.TryGetValue(tv.Name, out var existing))
                     return TryUnifyInto(subst, existing, actual);
                 subst[tv.Name] = actual;
@@ -49,7 +45,6 @@ public static class TypeUnifier
         }
     }
 
-    /// <summary>Подстановка известных TypeVar'ов в тип.</summary>
     public static Type Substitute(Type t, IReadOnlyDictionary<string, Type> subst)
         => t switch
         {
@@ -67,7 +62,6 @@ public static class TypeUnifier
             _ => t,
         };
 
-    /// <summary>Есть ли хоть один <see cref="TypeVarType"/> внутри типа.</summary>
     public static bool HasTypeVars(Type t) => t switch
     {
         TypeVarType => true,
