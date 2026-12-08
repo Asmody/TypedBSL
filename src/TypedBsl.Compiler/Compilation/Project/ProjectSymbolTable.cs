@@ -98,6 +98,12 @@ public sealed class ProjectSymbolTable
         {
             if (tref is null) return BslType.Unknown;
 
+            if (tref is UnionTypeRef union)
+                return UnionType.Normalize(
+                    union.Alternatives
+                        .Select(a => Resolve(a, currentModule, usings, typeVars))
+                        .ToArray());
+
             if (tref is NamedTypeRef named)
             {
                 var name = named.Name.ToString();

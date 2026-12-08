@@ -18,6 +18,9 @@ public sealed record NamedTypeRef(
     public IReadOnlyList<TypeRef> TypeArgsOrEmpty => TypeArgs ?? Array.Empty<TypeRef>();
 }
 public sealed record FunctionTypeRef(SourceSpan Span, IReadOnlyList<TypeRef> Parameters, TypeRef Return) : TypeRef(Span);
+public sealed record UnionTypeRef(
+    SourceSpan Span,
+    IReadOnlyList<TypeRef> Alternatives) : TypeRef(Span);
 
 public enum BinaryOp { Add, Sub, Mul, Div, Mod, And, Or, Eq, Neq, Lt, Gt, Lte, Gte }
 public enum UnaryOp { Not, Minus, Plus }

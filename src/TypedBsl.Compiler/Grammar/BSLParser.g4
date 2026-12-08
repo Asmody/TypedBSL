@@ -147,14 +147,17 @@ annotationParamValue
     ;
 
 // types
-qualifiedName    : IDENTIFIER (DOT IDENTIFIER)*;
+qualifiedName    : typeNamePart (DOT typeNamePart)*;
+typeNamePart     : IDENTIFIER | UNDEFINED | NULL;
 
 typeArgs         : '<' typeExprList '>';
 typeParams       : '<' typeParam (COMMA typeParam)* '>';
 typeParam        : IDENTIFIER (COLON typeExpr)?;
-typeExpr         : qualifiedName typeArgs?
+typeExpr         : typeExprSimple (BAR typeExprSimple)*;
+typeExprSimple   : qualifiedName typeArgs?
                  | LPAREN typeExprList? RPAREN ARROW typeExpr
                  | LBRACE structTypeFieldList? RBRACE
+                 | LPAREN typeExpr RPAREN
                  ;
 typeExprList     : typeExpr (COMMA typeExpr)*;
 

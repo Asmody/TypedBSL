@@ -4,18 +4,22 @@
 
 | # | Пункт | Комментарий |
 |---|---|---|
-| P1-1 | **Bounds generics** `<T: Число>` | Снимает `T + 1` в generic-телах |
-| P1-2 | **Комментарии (leading)** | Для code review |
-| P1-3 | **`ProjectSymbolTable` — self-recursive методы** | `A.M().M()` — второй `.M()` не работает |
-| P1-4 | **Cross-module Records в полях других Records** | `Record Container(Inner: Point) Экспорт` в A — `Inner: NamedType("Point")` |
+| P1-1 | **Bounds generics** `<T: Число>` | ✅ Реализовано. Снимает `T + 1` в generic-телах |
+| P1-2 | **Комментарии (leading)** | ✅ Реализовано. Для code review |
+| P1-3 | **`ProjectSymbolTable` — self-recursive методы** | ✅ Реализовано. `A.M().M()` — второй `.M()` не работает |
+| P1-4 | **Cross-module Records в полях других Records** | ✅ Реализовано. `Record Container(Inner: Point) Экспорт` в A — `Inner: NamedType("Point")` |
 | P1-5 | **Qualified type names в аннотациях** `Перем P: A.Point` | Сейчас только unqualified через `#Использовать` |
 
 ### P2 — после beta
 
 | # | Пункт | Комментарий |
 |---|---|---|
-| P2-1 | **Union-типы** `T \| U` | Для polymorphism, ADT, `Result<T>` |
-| P2-2 | **Pattern matching** | `match` / exhaustive checking |
+| P2-1 | **Union-типы** `T \| U` | ✅ Реализовано. Foundation без narrowing. |
+| P2-1a | **Narrowing через `ЭтоТипЗнч`** | ✅ Реализовано. Базовый narrowing в `Если`/`ИначеЕсли`/`Иначе`/`Пока`, инверсия через `НЕ`, накопление негативов в цепочке. Limitations: ternary, `X <> Неопределено`, platform-types, `TypeVar`, multi-guard. |
+| P2-1d | **Narrowing в ternary** | `?(ЭтоТипЗнч(X, A), X.Field, default)` — X.Field не сужается. Отдельная задача, другой AST-узел. |
+| P2-1e | **Narrowing по `X <> Неопределено`** | Сужение union путём удаления `Undefined`-альтернатива. Отдельный паттерн, отдельная задача. |
+| P2-1f | **Platform-type narrowing** | `ТипЗнч(X) = Тип("Запрос")` → X = `Запрос`. Требует `ТипЗнч`/`Тип` как распознаваемый guard. |
+| P2-2 | **Pattern matching** | `match` / exhaustive checking. Опирается на стабильный порядок `UnionType.Alternatives`. Покрывает случаи, недоступные через `ЭтоТипЗнч` (destructuring, вложенные union, функции как альтернативы). |
 | P2-3 | **`Соответствие<K, V>`** + overload интринсиков | Стандартный контейнер |
 | P2-4 | **Client-context record methods** | Fixpoint по контекстам, per-context helpers |
 | P2-5 | **Cross-module field-functions** | `H.F(args)` где H из другого модуля |
@@ -40,6 +44,8 @@
 | P3-9 | **Bilingual platform functions** (`StrLen`) | Только русские имена |
 | P3-10 | **`ЭтоТипЗнч(p, A.Point)`** — qualified identifier | Сейчас только литерал или unqualified через `#Использовать` |
 | P3-12 | **Alias generic** `Alias Pair<T>` | Только после unions |
+| P3-13 | **`TypeOfTernary` возвращает union** | `?(cond, 5, "hi")` → `Union([Number, String])`. Сейчас возвращает `Unknown` (permissive). Имеет смысл только вместе с narrowing (P2-1a): без narrowing union из ternary фактически хуже `Unknown`. |
+| P3-14 | **Синтаксический сахар `T?`** | `T?` → `Union([T, Undefined])` в `AstBuilder`. Без изменений в семантике. |
 
 ### P4 — долги и housekeeping
 
@@ -47,8 +53,8 @@
 |---|---|---|
 | P4-1 | **Унификация free-vars** (4 копии в `Defunctionalizer`, `LambdaMaterializer`, `BslCodeGenerator`) | `Semantics/FreeVarCollector.cs` — один файл вместо трёх |
 | P4-2 | **Унификация `Walk`/`WalkStmt`/`CollectFreeVars`** | То же, ~400 строк в одном файле |
-| P4-3 | **Унификация `ResolveTypeRef`** (`SemanticAnalyzer`, `ResolveTypeRefWithRecords`, `ProjectSymbolTable.Build`) | Три копии логики «резолвинг TypeRef с records» |
-| P4-4 | **Формат диагностик** — смешаны русский/английский | Унифицировать: детали по-английски, подсказки по-русски |
+| P4-3 | **Унификация `ResolveTypeRef`** (`SemanticAnalyzer.ResolveTypeRef`, `SemanticAnalyzer.ResolveTypeRefWithRecords`, `ProjectSymbolTable.Build.Resolve`, `TypeConversion.FromRef`) | **Четыре** копии логики «резолвинг TypeRef → Type». При правке одной — grep остальные. `UnionTypeRef`-case добавлен во все четыре; при следующей правке синхронизировать. |
+| P4-4 | **Формат диагностик** — смешаны русский/английский | Аудитория русскоязычная → все пользовательские сообщения на русском. Имена типов, API и концепций (`union`, `TypeVar`, `generic`) — как есть, без перевода. Внутренние сообщения (`[internal]`) — на английском. Пройтись по всей кодовой базе: `SemanticAnalyzer`, `TypeCompat`, `TypeUnifier`, `BslCodeGenerator`. |
 | P4-5 | **`IntrinsicInlinePositions`** — синхронизация таблицы в `EscapeAnalysis` + `Defunctionalizer` | В `IntrinsicRegistry` — рядом с регистрацией |
 | P4-6 | **`--preserve-parens`** — опция сохранять пользовательские скобки | Обсуждаемо, сейчас дропаются |
 | P4-7 | **`CompiledModule` в тестах** — проверить, что все `new CompiledModule(...)` используют 4 аргумента | После добавления `RelativePath` |

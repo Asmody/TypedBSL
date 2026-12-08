@@ -1,0 +1,293 @@
+﻿using TypedBsl.Compiler;
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Compilation;
+using TypedBsl.Compiler.Semantics;
+using Xunit;
+
+public class UnionNarrowingTests
+{
+    private static IReadOnlyList<Diagnostic> Analyze(string source, bool strict = true)
+    {
+        var parse = new BslParserService().Parse(source);
+        Assert.True(parse.Success, string.Join("; ", parse.Errors));
+        var module = new AstBuilder().Build(parse.Tree);
+        return CompilationPipeline.CreateDefault()
+            .Run(module, isStrict: strict).Diagnostics;
+    }
+
+    // ───────────── Базовый Then / Else ─────────────
+
+    [Fact]
+    public void Then_Narrows_To_Guard_Type()
+    {
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Если ЭтоТипЗнч(S, Point) Тогда
+                Возврат S.X;
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Else_Narrows_To_Complement()
+    {
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Если ЭтоТипЗнч(S, Point) Тогда
+                Возврат S.X;
+            Иначе
+                Возврат S.R;
+            КонецЕсли;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void ElseIf_Chain_Narrows_Sequentially()
+    {
+        var diags = Analyze("""
+        Record A(X: Число) Экспорт
+        Record B(Y: Число) Экспорт
+        Record C(Z: Число) Экспорт
+
+        Функция F(S: A | B | C): Число
+            Если ЭтоТипЗнч(S, A) Тогда
+                Возврат S.X;
+            ИначеЕсли ЭтоТипЗнч(S, B) Тогда
+                Возврат S.Y;
+            Иначе
+                Возврат S.Z;
+            КонецЕсли;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Negated_Guard_Swaps_Then_Else()
+    {
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Если НЕ ЭтоТипЗнч(S, Point) Тогда
+                Возврат S.R;
+            Иначе
+                Возврат S.X;
+            КонецЕсли;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    // ───────────── While ─────────────
+
+    [Fact]
+    public void While_Narrows_Body()
+    {
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Пока ЭтоТипЗнч(S, Point) Цикл
+                Возврат S.X;
+            КонецЦикла;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    // ───────────── Вложенность ─────────────
+
+    [Fact]
+    public void Nested_Guard_Narrows_Further()
+    {
+        var diags = Analyze("""
+        Record A(X: Число) Экспорт
+        Record B(Y: Число) Экспорт
+        Record C(Z: Число) Экспорт
+
+        Функция F(S: A | B | C): Число
+            Если ЭтоТипЗнч(S, A) Тогда
+                Возврат S.X;
+            Иначе
+                Если ЭтоТипЗнч(S, B) Тогда
+                    Возврат S.Y;
+                Иначе
+                    Возврат S.Z;
+                КонецЕсли;
+            КонецЕсли;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    // ───────────── Record-поля ─────────────
+
+    [Fact]
+    public void Narrowed_Record_Fields_Accessible()
+    {
+        var diags = Analyze("""
+        Record Ok(Value: Число, Message: Строка) Экспорт
+        Record Err(Message: Строка, Code: Число) Экспорт
+
+        Функция F(R: Ok | Err): Число
+            Если ЭтоТипЗнч(R, Ok) Тогда
+                Возврат R.Value;
+            Иначе
+                Возврат R.Code;
+            КонецЕсли;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    // ───────────── Trust guard на не-Union ─────────────
+
+    [Fact]
+    public void Guard_On_Non_Union_Trusts_Guard()
+    {
+        // S: Point, guard ЭтоТипЗнч(S, Circle) — теоретически противоречие,
+        // но trust guard: в then S = Circle.
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point): Число
+            Если ЭтоТипЗнч(S, Circle) Тогда
+                Возврат S.R;
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Guard_On_Non_Union_Else_Not_Narrowed()
+    {
+        // S: Point, guard ЭтоТипЗнч(S, Point) — не Union, else не сужается.
+        // S.X в else — работает (S всё ещё Point).
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+
+        Функция F(S: Point): Число
+            Если ЭтоТипЗнч(S, Point) Тогда
+                Возврат S.X;
+            Иначе
+                Возврат S.X;
+            КонецЕсли;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    // ───────────── Function-scoped объявления ─────────────
+
+    [Fact]
+    public void New_Var_In_Narrowed_Branch_Is_Function_Scoped()
+    {
+        // NarrowScope.TryDeclare идёт в parent — Y объявляется в function-scope.
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Если ЭтоТипЗнч(S, Point) Тогда
+                Y = S.X;
+            КонецЕсли;
+            Возврат Y;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    // ───────────── Негативные ─────────────
+
+    [Fact]
+    public void Member_Access_Without_Narrowing_Is_Error()
+    {
+        // Регрессия C: без guard union-тип не сужается.
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Возврат S.X;
+        КонецФункции
+        """);
+        Assert.Contains(diags, d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("union"));
+    }
+
+    [Fact]
+    public void Wrong_Alternative_Field_Is_Error()
+    {
+        // S сужен до Point, поле R — у Circle, не у Point.
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Если ЭтоТипЗнч(S, Point) Тогда
+                Возврат S.R;
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void Guard_With_Literal_String_Does_Not_Narrow()
+    {
+        // ЭтоТипЗнч(X, "Point") — строковый литерал, не identifier Record'а.
+        // MatchTypeGuard требует IdentifierExprAst — не сработает.
+        // Member access на union — ошибка.
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Если ЭтоТипЗнч(S, "Point") Тогда
+                Возврат S.X;
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Contains(diags, d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("union"));
+    }
+
+    // ───────────── Регрессия: narrowing не мешает базовым правилам ─────────────
+
+    [Fact]
+    public void No_Narrowing_Without_Guard()
+    {
+        // Обычный код без ЭтоТипЗнч — narrowing не активируется.
+        var diags = Analyze("""
+        Функция F(X: Число | Строка): Число
+            Возврат 0;
+        КонецФункции
+
+        F(5);
+        F("hi");
+        """);
+        Assert.Empty(diags);
+    }
+}

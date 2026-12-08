@@ -156,6 +156,30 @@ options { caseInsensitive=true; }
       Type = DOT_TRAILING;
     }
   }
+
+    /**
+   * Флаг «внутри multiline-строки». Выставляется в {@code true} при матчинге
+   * {@code STRINGSTART} (открывающая {@code "} без закрывающей до {@code \n}),
+   * сбрасывается в {@code false} при матчинге {@code STRINGTAIL} (закрывающая
+   * {@code "} после {@code |}).
+   *
+   * Нужен для правил {@code STRINGPART} / {@code STRINGTAIL}: без него ANTLR
+   * по longest-match захватывает {@code |} в обычных выражениях как начало
+   * multiline-строки, что ломает union-типы {@code A | B}. С флагом {@code |}
+   * внутри строки — {@code STRINGPART}/{@code STRINGTAIL}, вне строки — {@code BAR}.
+   */
+  private bool _inMultiline = false;
+
+  /**
+   * Сброс флага при переиспользовании лексера (например, в тестах с общим
+   * инстансом или при повторном парсинге). {@code Reset()} вызывается ANTLR
+   * при старте нового потока токенов.
+   */
+  public override void Reset()
+  {
+    base.Reset();
+    _inMultiline = false;
+  }
 }
 
 // commons
@@ -217,9 +241,9 @@ DATETIME: SQUOTE(~['\n\r])*SQUOTE?; // TODO: Честная регулярка
 
 FLOAT : DIGIT+ '.' DIGIT*;
 STRING: '"' (~[\r\n"] | '""')* '"';
-STRINGSTART: '"' (~["\n\r]| '""')*;
-STRINGTAIL: BAR (~["\n\r] | '""')* '"';
-STRINGPART: BAR (~[\r\n"] | '""')*;
+STRINGSTART: '"' (~["\n\r]| '""')* {_inMultiline = true;};
+STRINGTAIL: {_inMultiline}? BAR (~["\n\r] | '""')* '"' {_inMultiline = false;};
+STRINGPART: {_inMultiline}? BAR (~[\r\n"] | '""')*;
 
 // keywords
 PROCEDURE_KEYWORD: 'ПРОЦЕДУРА' | 'PROCEDURE';

@@ -32,6 +32,17 @@ public static class TypeCompat
         // кроме самого себя (record-равенство сработало выше) и Unknown.
         if (target is TypeVarType || value is TypeVarType) return false;
 
+        // Union в value-позиции: каждый альтернатив должен быть совместим с target.
+        // Это строгая позиция — Union([A,B]) нельзя присвоить в A, если B не A.
+        if (value is UnionType uv)
+            return uv.Alternatives.All(v => IsCompatible(target, v));
+
+        // Union в target-позиции: permissive — достаточно одного альтернатива.
+        // Порядок после value-union: для IsCompatible(A|B, A|B) сначала
+        // All(A|B → Any(alt → compat)), что даёт true, а не Any(A|B → All(...)).
+        if (target is UnionType ut)
+            return ut.Alternatives.Any(t => IsCompatible(t, value));
+
         if (target is FunctionType ft && value is FunctionType fv)
             return IsFunctionCompatible(ft, fv);
 

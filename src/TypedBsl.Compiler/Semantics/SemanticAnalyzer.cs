@@ -58,6 +58,9 @@ public sealed class SemanticAnalyzer
     private static readonly HashSet<string> ReservedFunctionNames
         = new(StringComparer.OrdinalIgnoreCase) { "__typedbsl_invoke" };
 
+    private static readonly Dictionary<string, Type> EmptyNarrowings
+        = new(StringComparer.OrdinalIgnoreCase);
+
     private void CollectModuleDeclarations(ModuleAst module)
     {
         // ─── Records ───
@@ -212,19 +215,54 @@ public sealed class SemanticAnalyzer
                 TypeOf(c.Call, scope);
                 break;
             case IfStmtAst i:
-                TypeOf(i.Condition, scope);
-                CheckBlock(i.ThenBody, scope, returnType);
-                foreach (var (cond, body) in i.ElseIfs)
                 {
-                    TypeOf(cond, scope);
-                    CheckBlock(body, scope, returnType);
+                    TypeOf(i.Condition, scope);
+
+                    // Narrowing для цепочки Если/ИначеЕсли/Иначе:
+                    //   then-ветка      → X = guardType
+                    //   else/elseIf     → X ∈ complement (накапливается)
+                    //   elseIf-then     → X = guardType (на фоне предыдущих негативов)
+                    var narrowings = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+
+                    var thenGuard = MatchTypeGuard(i.Condition, scope);
+                    var thenScope = new NarrowScope(scope);
+                    ApplyNarrowings(scope, thenScope, narrowings);
+                    ApplyGuard(thenScope, thenGuard, narrowings, scope);
+                    CheckBlock(i.ThenBody, thenScope, returnType);
+                    AccumulateNegative(narrowings, thenGuard, scope);
+
+                    foreach (var (cond, body) in i.ElseIfs)
+                    {
+                        var elseIfScope = new NarrowScope(scope);
+                        ApplyNarrowings(scope, elseIfScope, narrowings);
+                        TypeOf(cond, elseIfScope);
+
+                        var elseIfGuard = MatchTypeGuard(cond, elseIfScope);
+                        ApplyGuard(elseIfScope, elseIfGuard, narrowings, scope);
+                        CheckBlock(body, elseIfScope, returnType);
+                        AccumulateNegative(narrowings, elseIfGuard, scope);
+                    }
+
+                    if (i.ElseBody is not null)
+                    {
+                        var elseScope = new NarrowScope(scope);
+                        ApplyNarrowings(scope, elseScope, narrowings);
+                        CheckBlock(i.ElseBody, elseScope, returnType);
+                    }
+                    break;
                 }
-                if (i.ElseBody is not null) CheckBlock(i.ElseBody, scope, returnType);
-                break;
             case WhileStmtAst w:
-                TypeOf(w.Condition, scope);
-                CheckBlock(w.Body, scope, returnType);
-                break;
+                {
+                    TypeOf(w.Condition, scope);
+                    var whileGuard = MatchTypeGuard(w.Condition, scope);
+                    var whileScope = new NarrowScope(scope);
+                    // Narrowing в теле цикла. После цикла — не сужаем
+                    // (тело могло не выполниться ни разу, или условие стало false).
+                    ApplyGuard(whileScope, whileGuard,
+                        narrowings: EmptyNarrowings, scope);
+                    CheckBlock(w.Body, whileScope, returnType);
+                    break;
+                }
             case ForStmtAst fs:
                 TypeOf(fs.From, scope);
                 TypeOf(fs.To, scope);
@@ -378,6 +416,25 @@ public sealed class SemanticAnalyzer
         IReadOnlySet<string>? typeVars = null,
         IReadOnlyDictionary<string, Type>? typeVarBounds = null)
     {
+        if (tref is UnionTypeRef union)
+            return UnionType.Normalize(
+                union.Alternatives
+                    .Select(a => ResolveTypeRef(a, scope, typeVars, typeVarBounds))
+                    .ToArray());
+
+        if (tref is NamedTypeRef badq
+            && badq.Name.Parts.Count > 1
+            && (badq.Name.Parts[0] == "Неопределено" || badq.Name.Parts[0] == "Null"))
+        {
+            var msg = $"'{badq.Name.Parts[0]}' не может быть квалифицированным именем типа";
+            // Дедуп: params резолвятся дважды (CollectModuleDeclarations +
+            // CheckFunction), плюс рекурсия из UnionTypeRef — без проверки
+            // одна ошибка в аннотации даёт 2+ диагностики подряд.
+            if (!_diagnostics.Any(d => d.Span == badq.Span && d.Message == msg))
+                TypeErrorOrWarn(badq.Span, msg);
+            return Type.Unknown;
+        }
+
         if (tref is NamedTypeRef named)
         {
             var name = named.Name.ToString();
@@ -442,6 +499,12 @@ public sealed class SemanticAnalyzer
         IReadOnlySet<string>? typeVars,
         IReadOnlyDictionary<string, RecordType> records)
     {
+        if (tref is UnionTypeRef union)
+            return UnionType.Normalize(
+                union.Alternatives
+                    .Select(a => ResolveTypeRefWithRecords(a, scope, typeVars, records))
+                    .ToArray());
+
         if (tref is NamedTypeRef named)
         {
             var name = named.Name.ToString();
@@ -524,6 +587,15 @@ public sealed class SemanticAnalyzer
             target = tv.Bound;
         }
 
+        if (target is UnionType)
+        {
+            TypeErrorOrWarn(MemberSpan(m),
+                $"Доступ к члену '{m.Member}' на union-типе '{target}'. " +
+                "Сначала сузьте тип (narrowing через 'ЭтоТипЗнч' " +
+                "либо объявите конкретный тип).");
+            return Type.Unknown;
+        }
+
         if (target is RecordType rt)
         {
             var field = rt.GetField(m.Member);
@@ -570,6 +642,13 @@ public sealed class SemanticAnalyzer
     {
         var target = TypeOf(ix.Target, scope);
         if (target is ArrayType at) return at.Element;
+        if (target is UnionType)
+        {
+            TypeErrorOrWarn(ix.Span,
+                $"Индексация union-типа '{target}'. " +
+                "Сначала сузьте тип (narrowing через 'ЭтоТипЗнч' " +
+                "либо объявите конкретный тип).");
+        }
         return Type.Unknown;
     }
 
@@ -659,6 +738,17 @@ public sealed class SemanticAnalyzer
                     return Type.Unknown;
                 }
                 objType = tv.Bound;
+            }
+
+            if (objType is UnionType)
+            {
+                TypeErrorOrWarn(c.Span,
+                    $"Вызов '{m.Member}' на union-типе '{objType}'. " +
+                    "Сначала сузьте тип (narrowing через 'ЭтоТипЗнч' — P2-1.5, " +
+                    "либо объявите конкретный тип).");
+                foreach (var a in c.Arguments)
+                    if (a is not null) TypeOf(a, scope);
+                return Type.Unknown;
             }
 
             // Record: метод или поле
@@ -810,8 +900,17 @@ public sealed class SemanticAnalyzer
             return ft.Return;
         }
 
-        // Generic: инкрементальный unify + substitution накапливается
+        // Generic: инкрементальный unify + substitution накапливается.
+        //
+        // Двухпроходный: union-параметры с несколькими TypeVar (T | U) могут
+        // провалиться в основном проходе, если эти TypeVar ещё не связаны.
+        // Пример: H<T, U>(X: T | U, Y: T) при H(5, "hi") — X идёт первым,
+        // T и U не в subst → ambiguity. Но Y="hi" даёт T=String, после чего
+        // X=5 однозначно даёт U=Number. Поэтому такие параметры откладываются
+        // и ретраятся после остальных.
         var subst = new Dictionary<string, Type>(StringComparer.Ordinal);
+        var deferred = new List<(int Index, ExprAst Arg, Type Pattern)>(0);
+
         for (int i = 0; i < args.Count; i++)
         {
             var arg = args[i];
@@ -825,16 +924,44 @@ public sealed class SemanticAnalyzer
             else
                 continue;
 
-            // Подставляем уже известные TypeVar в expected ПЕРЕД TypeOf,
-            // чтобы лямбда-аргумент выводился с конкретными типами
             var argExpected = TypeUnifier.Substitute(argPattern, subst);
             var argActual = TypeOf(arg, scope,
                 argExpected is FunctionType aft ? aft : null);
 
-            if (!TypeUnifier.TryUnifyInto(subst, argPattern, argActual))
-                TypeErrorOrWarn(arg.Span,
-                    $"Argument {i + 1}: type '{argActual}' does not match " +
-                    $"generic parameter '{argPattern}'");
+            if (TypeUnifier.TryUnifyInto(subst, argPattern, argActual))
+                continue;
+
+            // Откладываем union-параметры — попробуем после остальных.
+            if (argPattern is UnionType)
+            {
+                deferred.Add((i, arg, argPattern));
+                continue;
+            }
+
+            TypeErrorOrWarn(arg.Span,
+                $"Argument {i + 1}: type '{argActual}' does not match " +
+                $"generic parameter '{argPattern}'");
+        }
+
+        // Второй проход для отложенных union-параметров.
+        foreach (var (i, arg, argPattern) in deferred)
+        {
+            var argExpected = TypeUnifier.Substitute(argPattern, subst);
+            var argActual = TypeOf(arg, scope,
+                argExpected is FunctionType aft ? aft : null);
+
+            if (TypeUnifier.TryUnifyInto(subst, argPattern, argActual))
+                continue;
+
+            var typeVarsInUnion = ((UnionType)argPattern)
+                .Alternatives.OfType<TypeVarType>().Count();
+            var message = typeVarsInUnion > 1
+                ? $"Argument {i + 1}: cannot infer from '{argActual}' — " +
+                  $"union '{argPattern}' contains multiple type parameters. " +
+                  "Specify them explicitly or restructure the signature."
+                : $"Argument {i + 1}: type '{argActual}' does not match " +
+                  $"generic parameter '{argPattern}'";
+            TypeErrorOrWarn(arg.Span, message);
         }
 
         return TypeUnifier.Substitute(ft.Return, subst);
@@ -1030,6 +1157,130 @@ public sealed class SemanticAnalyzer
             t = tv.Bound;
         }
         return t;
+    }
+
+    // ───────────── Narrowing (flow analysis) ─────────────
+
+    /// <summary>
+    /// Распознаёт guard <c>ЭтоТипЗнч(X, T)</c> или <c>НЕ ЭтоТипЗнч(X, T)</c>.
+    /// Возвращает имя <c>X</c>, тип <c>T</c> (RecordType), флаг инверсии и
+    /// Kind исходной переменной. <c>null</c> — не guard либо X/T не резолвятся.
+    /// </summary>
+    private (string VarName, Type GuardType, bool Negated, SymbolKind Kind)? MatchTypeGuard(
+        ExprAst cond, Scope scope)
+    {
+        var negated = false;
+        var core = cond;
+        if (cond is UnaryExprAst { Op: UnaryOp.Not } u)
+        {
+            negated = true;
+            core = u.Operand;
+        }
+
+        if (core is not CallExprAst { Target: IdentifierExprAst { Name: "ЭтоТипЗнч" } } call)
+            return null;
+        if (call.Arguments.Count < 2) return null;
+        if (call.Arguments[0] is not IdentifierExprAst varArg) return null;
+        if (call.Arguments[1] is not IdentifierExprAst typeArg) return null;
+
+        var original = scope.Lookup(varArg.Name);
+        if (original is null) return null;
+
+        // Narrowing только для Records — ЭтоТипЗнч проверяет __typedbsl_type,
+        // что есть только у Records. Platform-types не сужаются.
+        var rt = ResolveRecordType(typeArg.Name, scope, emitAmbiguityError: false);
+        if (rt is null) return null;
+
+        return (varArg.Name, rt, negated, original.Kind);
+    }
+
+    /// <summary>
+    /// Двусторонняя совместимость — «тот же тип». Не использует <c>==</c>,
+    /// потому что <see cref="RecordType"/>/<see cref="StructType"/> содержат
+    /// ref-equality на словарях полей (см. `limitations.md`).
+    /// </summary>
+    private static bool SameType(Type a, Type b)
+        => TypeCompat.IsCompatible(a, b) && TypeCompat.IsCompatible(b, a);
+
+    /// <summary>
+    /// Комплемент: из <paramref name="original"/> удаляются альтернативы,
+    /// совместимые с <paramref name="guardType"/>. Возвращает <c>null</c>,
+    /// если <paramref name="original"/> не Union, либо если после удаления
+    /// ничего не осталось (противоречивый guard — не сужаем).
+    /// </summary>
+    private static Type? NarrowNegative(Type original, Type guardType)
+    {
+        if (original is not UnionType ut) return null;
+        var remaining = ut.Alternatives
+            .Where(a => !SameType(a, guardType))
+            .ToList();
+        if (remaining.Count == 0 || remaining.Count == ut.Alternatives.Count)
+            return null;
+        if (remaining.Count == 1) return remaining[0];
+        return new UnionType(remaining);
+    }
+
+    /// <summary>Текущий тип переменной: narrowed (из <paramref name="narrowings"/>)
+    /// либо оригинальный (из <paramref name="originalScope"/>).</summary>
+    private static Type? ResolveCurrentType(
+        Scope originalScope, IReadOnlyDictionary<string, Type> narrowings, string name)
+        => narrowings.TryGetValue(name, out var t) ? t : originalScope.Lookup(name)?.Type;
+
+    /// <summary>
+    /// Применяет накопленные narrowings (shadow'ы) к дочернему scope.
+    /// Для пустого <paramref name="narrowings"/> — no-op.
+    /// </summary>
+    private void ApplyNarrowings(
+        Scope originalScope, Scope child, IReadOnlyDictionary<string, Type> narrowings)
+    {
+        foreach (var (name, type) in narrowings)
+        {
+            var orig = originalScope.Lookup(name);
+            child.Shadow(name, type, orig?.Kind ?? SymbolKind.Variable);
+        }
+    }
+
+    /// <summary>
+    /// Применяет guard к scope тела ветки:
+    /// прямой guard → shadow(<c>guardType</c>), negated → shadow(complement).
+    /// </summary>
+    private void ApplyGuard(
+        Scope target,
+        (string VarName, Type GuardType, bool Negated, SymbolKind Kind)? guard,
+        IReadOnlyDictionary<string, Type> narrowings,
+        Scope originalScope)
+    {
+        if (guard is not { } g) return;
+        if (!g.Negated)
+        {
+            target.Shadow(g.VarName, g.GuardType, g.Kind);
+            return;
+        }
+        var current = ResolveCurrentType(originalScope, narrowings, g.VarName);
+        if (current is null) return;
+        var neg = NarrowNegative(current, g.GuardType);
+        if (neg is not null) target.Shadow(g.VarName, neg, g.Kind);
+    }
+
+    /// <summary>
+    /// Накапливает негатив от guard'а для последующих веток:
+    /// прямой guard → <c>X ∈ complement</c>, negated → <c>X = guardType</c>.
+    /// </summary>
+    private static void AccumulateNegative(
+        Dictionary<string, Type> narrowings,
+        (string VarName, Type GuardType, bool Negated, SymbolKind Kind)? guard,
+        Scope originalScope)
+    {
+        if (guard is not { } g) return;
+        if (g.Negated)
+        {
+            narrowings[g.VarName] = g.GuardType;
+            return;
+        }
+        var current = ResolveCurrentType(originalScope, narrowings, g.VarName);
+        if (current is null) return;
+        var neg = NarrowNegative(current, g.GuardType);
+        if (neg is not null) narrowings[g.VarName] = neg;
     }
 
     /// <summary>

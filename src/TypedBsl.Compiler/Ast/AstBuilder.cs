@@ -836,10 +836,54 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
 
     // ───────────── types ─────────────
 
+    // ───────────── types ─────────────
+
     public override AstNode? VisitTypeExpr(BSLParser.TypeExprContext context)
+    {
+        var simples = context.typeExprSimple();
+        if (simples.Length == 0) return null;
+
+        // Одиночный тип (в т.ч. function/struct/parens) — без union-обёртки.
+        if (simples.Length == 1)
+            return Visit(simples[0]);
+
+        // Union: typeExprSimple (BAR typeExprSimple)*
+        var alternatives = new List<TypeRef>(simples.Length);
+        foreach (var s in simples)
+        {
+            if (Visit(s) is not TypeRef alt) return null;
+            alternatives.Add(alt);
+        }
+        return new UnionTypeRef(SpanOf(context), alternatives);
+    }
+
+    public override AstNode? VisitTypeExprSimple(BSLParser.TypeExprSimpleContext context)
     {
         var span = SpanOf(context);
 
+        // (T1, T2) => R   /   () => R
+        // ARROW — дискриминатор между функциональным типом и голыми скобками.
+        if (context.ARROW() is not null)
+        {
+            var parameters = new List<TypeRef>();
+            if (context.typeExprList() is { } list)
+            {
+                foreach (var p in list.typeExpr())
+                    if (Visit(p) is TypeRef t) parameters.Add(t);
+            }
+            if (context.typeExpr() is not { } retCtx) return null;
+            if (Visit(retCtx) is not TypeRef ret) return null;
+            return new FunctionTypeRef(span, parameters, ret);
+        }
+
+        // (T) — голые скобки. Нужны для ((A | B)) => C и ((A) => B) | C.
+        if (context.LPAREN() is not null)
+        {
+            if (context.typeExpr() is not { } inner) return null;
+            return Visit(inner);
+        }
+
+        // { f: T, ... }
         if (context.LBRACE() is not null)
         {
             var fields = new Dictionary<string, TypeRef>(StringComparer.Ordinal);
@@ -857,32 +901,18 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
             return new StructTypeRef(span, fields);
         }
 
+        // Name<Args>?
         if (context.qualifiedName() is { } qn)
         {
-            var parts = qn.IDENTIFIER().Select(t => t.GetText()).ToArray();
+            var parts = qn.typeNamePart().Select(t => t.GetText()).ToArray();
             var typeArgs = new List<TypeRef>();
             if (context.typeArgs() is { } ta)
             {
                 foreach (var t in ta.typeExprList().typeExpr())
                     if (Visit(t) is TypeRef tr) typeArgs.Add(tr);
             }
-            return new NamedTypeRef(
-                span,
-                new QualifiedName(parts),
+            return new NamedTypeRef(span, new QualifiedName(parts),
                 typeArgs.Count > 0 ? typeArgs : null);
-        }
-
-        if (context.typeExpr() is { } ret && context.typeExprList() is { } list)
-        {
-            var ps = new List<TypeRef>();
-            foreach (var t in list.typeExpr())
-                if (Visit(t) is TypeRef p) ps.Add(p);
-            if (Visit(ret) is TypeRef r) return new FunctionTypeRef(span, ps, r);
-        }
-
-        if (context.ARROW() is not null && context.typeExpr() is { } r2 && context.typeExprList() is null)
-        {
-            if (Visit(r2) is TypeRef rr) return new FunctionTypeRef(span, Array.Empty<TypeRef>(), rr);
         }
 
         return null;

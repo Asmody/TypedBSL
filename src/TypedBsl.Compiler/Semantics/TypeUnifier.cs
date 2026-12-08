@@ -40,6 +40,9 @@ public static class TypeUnifier
                 }
                 return true;
 
+            case UnionType up:
+                return TryUnifyUnion(subst, up, actual);
+
             default:
                 return TypeCompat.IsCompatible(pattern, actual);
         }
@@ -59,6 +62,8 @@ public static class TypeUnifier
                     kv => Substitute(kv.Value, subst),
                     StringComparer.Ordinal),
                 st.HasUnknownFields),
+            UnionType ut => UnionType.Normalize(
+                ut.Alternatives.Select(a => Substitute(a, subst)).ToArray()),
             _ => t,
         };
 
@@ -68,6 +73,82 @@ public static class TypeUnifier
         ArrayType at => HasTypeVars(at.Element),
         FunctionType ft => ft.Parameters.Any(HasTypeVars) || HasTypeVars(ft.Return),
         StructType st => st.Fields.Values.Any(HasTypeVars),
+        UnionType ut => ut.Alternatives.Any(HasTypeVars),
         _ => false,
     };
+
+    /// <summary>
+    /// Unify <c>Union([alt1, alt2, ...])</c> с <paramref name="actual"/>.
+    ///
+    /// Стратегия:
+    /// 1. Каждая альтернатива unify-ится в локальную копию <paramref name="subst"/>.
+    /// 2. Нет успехов → <c>false</c>.
+    /// 3. Один успех → merge, <c>true</c>.
+    /// 4. Больше одного — приоритет TypeVar-альтернативе (TS-style inference):
+    ///    ровно один TypeVar-success → merge его; несколько → ambiguity (false);
+    ///    ни одного → сравнить биндинги (идентичны → merge первого, иначе false).
+    ///
+    /// Multi-TypeVar union (<c>T | U</c>) без внешних привязок → ambiguity:
+    /// <c>F&lt;T,U&gt;(X: T | U)</c> и <c>F(5)</c> — нельзя выбрать, какой bind.
+    /// </summary>
+    private static bool TryUnifyUnion(
+        Dictionary<string, Type> subst, UnionType union, Type actual)
+    {
+        var successes = new List<Dictionary<string, Type>>();
+        var typeVarSuccesses = new List<Dictionary<string, Type>>();
+
+        foreach (var alt in union.Alternatives)
+        {
+            var localSubst = new Dictionary<string, Type>(subst, StringComparer.Ordinal);
+            if (!TryUnifyInto(localSubst, alt, actual)) continue;
+            successes.Add(localSubst);
+            if (alt is TypeVarType) typeVarSuccesses.Add(localSubst);
+        }
+
+        if (successes.Count == 0) return false;
+        if (successes.Count == 1) { MergeInto(subst, successes[0]); return true; }
+
+        if (typeVarSuccesses.Count == 1)
+        {
+            MergeInto(subst, typeVarSuccesses[0]);
+            return true;
+        }
+        if (typeVarSuccesses.Count > 1)
+            return false;  // multi-TypeVar ambiguity
+
+        var first = successes[0];
+        for (int i = 1; i < successes.Count; i++)
+            if (!SameBindings(first, successes[i])) return false;
+
+        MergeInto(subst, first);
+        return true;
+    }
+
+    /// <summary>
+    /// Добавляет в <paramref name="target"/> биндинги из <paramref name="source"/>,
+    /// не перезаписывая существующие ключи. Конфликтов быть не может:
+    /// <see cref="TryUnifyInto"/> при существующем биндинге вызывает
+    /// рекурсивную проверку и возвращает <c>false</c> при несовместимости.
+    /// </summary>
+    private static void MergeInto(
+        Dictionary<string, Type> target, Dictionary<string, Type> source)
+    {
+        foreach (var (k, v) in source)
+            if (!target.ContainsKey(k))
+                target[k] = v;
+    }
+
+    /// <summary>Два биндинг-словаря эквивалентны (по совместимости в обе стороны).</summary>
+    private static bool SameBindings(
+        Dictionary<string, Type> a, Dictionary<string, Type> b)
+    {
+        if (a.Count != b.Count) return false;
+        foreach (var (k, v) in a)
+        {
+            if (!b.TryGetValue(k, out var bv)) return false;
+            if (!TypeCompat.IsCompatible(v, bv)) return false;
+            if (!TypeCompat.IsCompatible(bv, v)) return false;
+        }
+        return true;
+    }
 }

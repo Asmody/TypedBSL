@@ -52,6 +52,8 @@ public static class TypeConversion
                     kv => kv.Key,
                     kv => FromRef(kv.Value),
                     StringComparer.Ordinal)),
+            UnionTypeRef u => UnionType.Normalize(
+                u.Alternatives.Select(FromRef).ToArray()),
             _ => Type.Unknown,
         };
 
@@ -77,6 +79,8 @@ public static class TypeConversion
                     kv => kv.Key,
                     kv => FromRefWithTypeVars(kv.Value, typeVars, typeVarBounds),
                     StringComparer.Ordinal)),
+            UnionTypeRef u => UnionType.Normalize(
+                u.Alternatives.Select(a => FromRefWithTypeVars(a, typeVars, typeVarBounds)).ToArray()),
             _ => Type.Unknown,
         };
 
