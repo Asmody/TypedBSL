@@ -579,6 +579,7 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
 
     private ExprAst? ExtractMemberOperand(BSLParser.MemberContext context)
     {
+        if (context.caseExpr() is { } ce) return Visit(ce) as ExprAst;
         if (context.lambdaExpr() is { } lam) return Visit(lam) as ExprAst;
         if (context.constValue() is { } cv) return Visit(cv) as ExprAst;
         if (context.complexIdentifier() is { } ci) return Visit(ci) as ExprAst;
@@ -707,7 +708,13 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
         if (context.numeric() is { } n)
         {
             var text = n.GetText();
-            var value = double.TryParse(text, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var d) ? (object)d : text;
+            // MINUS/PLUS внутри constValue (не в member) — применимо для
+            // casePattern и defaultValue. В member (X = -5) знак снимается
+            // на уровне unaryModifier, сюда приходит numeric без знака.
+            var sign = context.MINUS() is not null ? -1.0 : 1.0;
+            var value = double.TryParse(text, System.Globalization.NumberStyles.Any,
+                System.Globalization.CultureInfo.InvariantCulture, out var d)
+                ? (object)(sign * d) : text;
             return new LiteralExprAst(span, value, LiteralKind.Number);
         }
         if (context.@string() is { } s) return new LiteralExprAst(span, s.GetText(), LiteralKind.String);
@@ -915,6 +922,52 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
                 typeArgs.Count > 0 ? typeArgs : null);
         }
 
+        return null;
+    }
+
+    // ───────────── case (pattern matching) ─────────────
+
+    public override AstNode? VisitCaseExpr(BSLParser.CaseExprContext context)
+    {
+        var span = SpanOf(context);
+        if (Visit(context.expression()) is not ExprAst selector) return null;
+
+        var branches = new List<CaseBranchAst>(context.caseBranch().Length);
+        foreach (var b in context.caseBranch())
+        {
+            if (Visit(b) is not CaseBranchAst branch) return null;
+            branches.Add(branch);
+        }
+        if (branches.Count == 0) return null;
+
+        ExprAst? elseExpr = null;
+        if (context.caseElseBranch() is { } eb)
+            elseExpr = Visit(eb.expression()) as ExprAst;
+
+        return new CaseExprAst(span, selector, branches, elseExpr);
+    }
+
+    public override AstNode? VisitCaseBranch(BSLParser.CaseBranchContext context)
+    {
+        var span = SpanOf(context);
+        if (Visit(context.casePattern()) is not CasePatternAst pattern) return null;
+        if (Visit(context.expression()) is not ExprAst body) return null;
+        return new CaseBranchAst(span, pattern, body);
+    }
+
+    public override AstNode? VisitCasePattern(BSLParser.CasePatternContext context)
+    {
+        var span = SpanOf(context);
+        if (context.constValue() is { } cv)
+        {
+            if (Visit(cv) is not LiteralExprAst lit) return null;
+            return new LiteralCasePatternAst(span, lit);
+        }
+        if (context.qualifiedName() is { } qn)
+        {
+            var parts = qn.typeNamePart().Select(t => t.GetText()).ToArray();
+            return new TypeCasePatternAst(span, new QualifiedName(parts));
+        }
         return null;
     }
 

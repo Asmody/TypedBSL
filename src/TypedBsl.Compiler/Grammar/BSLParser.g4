@@ -174,6 +174,12 @@ lambdaBlock      : LBRACE statement* RBRACE;
 lambdaParamList  : lambdaParam (COMMA lambdaParam)*;
 lambdaParam      : IDENTIFIER (COLON typeExpr)?;
 
+// case (pattern matching)
+caseExpr         : CASE_KEYWORD expression caseBranch+ caseElseBranch? ENDCASE_KEYWORD;
+caseBranch       : WHEN_KEYWORD casePattern ARROW expression;
+caseElseBranch   : ELSE_KEYWORD ARROW expression;
+casePattern      : constValue | qualifiedName;
+
 // inline array
 arrayLiteral     : LBRACK (arrayElement (COMMA arrayElement)*)? RBRACK;
 arrayElement     : ELLIPSIS? expression;
@@ -302,7 +308,8 @@ unaryModifier    : NOT_KEYWORD | MINUS | PLUS;
 member
     : unaryModifier?
     (
-        lambdaExpr
+        caseExpr
+        | lambdaExpr
         | constValue
         | complexIdentifier
         | (( LPAREN expression RPAREN ) modifier*)

@@ -101,3 +101,19 @@
 | DCE нет | ✅ | P6-2 (оптимизация) |
 | Chain-if диспетчера O(N) | ✅ | P6-4 |
 | Iterable protocol (IEnumerable-подобный) нет | ✅ | P6-1 (большая фича) |
+
+## Ограничения `Выбор` (pattern matching)
+
+| Ограничение | Устранимо? | Приоритет |
+|---|---|---|
+| Guards (`Когда X > 0`) | ✅ | P2-2b — явный `X`, без подразумеваемого |
+| Or-patterns (`Когда A \| B => ...`) | ✅ | P2-2c |
+| Bind (`Когда Ok как V`) | ✅ | P2-2d — синтаксический сахар |
+| Destructuring (`Когда Ok {Value: v}`) | ✅ | P2-2e — синтаксис под вопросом без `{}` |
+| Nested patterns (`Когда Ok(Point)`) | ✅ | P2-2f |
+| Literal patterns не покрывают exhaustive | ❌ | By design: для исчерпывающего покрытия — `Иначе` или type-pattern. `Когда 0, 1` не эквивалент `Когда Число` |
+| Reachability literals (два `Когда 0`) не диагностируется | ✅ | P2-2x |
+| `Выбор` только в `X = ...` и `Возврат ...` | ❌ | By design: expression → desugar в If-цепочку; другие позиции дают Error с подсказкой |
+| `Выбор` как statement без использования результата | ❌ | By design: используйте `Если` для side-effect |
+| Platform-types (`Запрос`, `Массив`) в patterns | ✅ | P2-2y — требует `ТипЗнч(X) = Тип("...")` в desugar |
+| Multi-`Выбор` в одном expression (`X = Выбор... + Выбор...`) | ❌ | By design: temp-переменные для desugar в statement-позицию; вынести в отдельные переменные |

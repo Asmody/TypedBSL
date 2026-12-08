@@ -70,3 +70,41 @@ narrowing в лямбде/аргументе. Shadowing через `NarrowScope`
 ## Не оставлять `// TODO: fix later`
 
 Или issue, или пункт в `docs/backlog.md` с оценкой.
+
+## Десугар `CaseExprAst`
+
+`MatchDesugarPass` — единственный десугар expression → statement в pipeline.
+Ключевые решения:
+
+- **Позиция pass'а** — после `SemanticAnalyzePass`, до `RecordResolvePass`.
+  Это позволяет новым `ЭтоТипЗнч(X, Ok)` попасть в `RecordResolvePass` (cross-module).
+- **Temp-переменные** — `__match_N`, `__sel_N`. Nested cases нумеруются глобально.
+- **Init `temp = Неопределено`** — защита от uninit в не-exhaustive runtime (на случай
+  если проверка exhaustive что-то пропустит — runtime вернёт `Неопределено`, а не упадёт).
+- **Только в `X = Case` и `Возврат Case`** — другие позиции дают Error. Это осознанно:
+  If-цепочка в expression-позицию не вставить без CPS-трансформации.
+- **`ResolveRecordArg`** — для local Record → identifier (codegen развернёт в строку);
+  для cross-module → литерал `"A.Ok"` (identifier уже не пройдёт `RecordResolvePass`,
+  т.к. он создан после).
+
+**При добавлении нового pass'а, изменяющего AST-узлы (`InlineArray`, `InlineStruct`)**
+— проверить, что `MatchDesugarPass` не конфликтует. Порядок:
+`Case → If-цепочка → InlineArray/InlineStruct → Defunctionalize → Codegen`.
+Если Case body содержит array/struct-литерал, десугар идёт первым — артефакты
+остаются в телах веток и обрабатываются обычным путём.
+
+**При расширении паттернов (guards, or, bind)** — не менять `DesugarCaseCore`,
+а расширять `BuildCondition` (guards → `И condition`, or → `ИЛИ условий`,
+bind → дополнительный `V = R` в body). Temp-переменные и If-структура общие.
+
+## Pass'ы после SemanticAnalyzePass и cross-module Records
+
+`RecordResolvePass` разворачивает `ЭтоТипЗнч(X, Ok)` в `ЭтоТипЗнч(X, "A.Ok")`
+только для identifier'ов, чьи spans записаны в
+`_crossModuleRecords.EtoTipZnchIdentifiers` (заполняется `SemanticAnalyzePass`).
+
+Если pass **после** `SemanticAnalyzePass` создаёт новые `IdentifierExprAst`
+для cross-module Records (например, `MatchDesugarPass` создаёт `Ok` из pattern'а)
+— `RecordResolvePass` их **не увидит**. Pass обязан резолвить qualified name
+сам, через `ProjectContext.Symbols.ResolveUnqualified(...)` + `.Name`
+(без `ToString()`, который включает `{fields}`).

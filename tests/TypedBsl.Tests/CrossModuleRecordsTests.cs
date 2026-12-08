@@ -332,4 +332,58 @@ public class CrossModuleRecordsTests
             d.Severity == DiagnosticSeverity.Error &&
             d.Message.Contains("NonExistent"));
     }
+
+    // ───────────── Case с cross-module Records ─────────────
+
+    [Fact]
+    public void Case_CrossModule_Record_Resolves()
+    {
+        var ctx = MakeProject(new[]
+        {
+            ("A", """
+            Record Ok(Value: Число) Экспорт
+            Record Err(Message: Строка) Экспорт
+            """, Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+
+            Функция F(R: Ok | Err): Число
+                Возврат Выбор R
+                    Когда Ok  => R.Value
+                    Когда Err => 0
+                КонецВыбора;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Empty(AnalyzeModule(ctx, "B"));
+        var code = RunCode(ctx, "B");
+        // Cross-module pattern — "A.Ok"/"A.Err" (литералы), не identifier
+        Assert.Contains("\"A.Ok\"", code);
+        //Assert.True(false, code);
+        Assert.Contains("\"A.Err\"", code);
+    }
+
+    [Fact]
+    public void Case_CrossModule_Qualified_Pattern()
+    {
+        var ctx = MakeProject(new[]
+        {
+            ("A", "Record Point(X: Число) Экспорт;", Array.Empty<string>()),
+            ("C", "Record Circle(R: Число) Экспорт;", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            #Использовать "C"
+
+            Функция F(S: A.Point | C.Circle): Число
+                Возврат Выбор S
+                    Когда A.Point  => S.X
+                    Когда C.Circle => S.R
+                КонецВыбора;
+            КонецФункции
+            """, new[] { "A", "C" }),
+        });
+
+        Assert.Empty(AnalyzeModule(ctx, "B"));
+    }
 }

@@ -20,7 +20,14 @@
 | P2-1d | **Narrowing в ternary** | `?(ЭтоТипЗнч(X, A), X.Field, default)` — X.Field не сужается. Отдельная задача, другой AST-узел. |
 | P2-1e | **Narrowing по `X <> Неопределено`** | Сужение union путём удаления `Undefined`-альтернатива. Отдельный паттерн, отдельная задача. |
 | P2-1f | **Platform-type narrowing** | `ТипЗнч(X) = Тип("Запрос")` → X = `Запрос`. Требует `ТипЗнч`/`Тип` как распознаваемый guard. |
-| P2-2 | **Pattern matching** | `match` / exhaustive checking. Опирается на стабильный порядок `UnionType.Alternatives`. Покрывает случаи, недоступные через `ЭтоТипЗнч` (destructuring, вложенные union, функции как альтернативы). |
+| P2-2 | **Pattern matching** | ✅ Реализовано: `Выбор`/`Когда`/`Иначе`/`КонецВыбора`. Expression-only, exhaustiveness через union, narrowing в ветках, mixed literal+type patterns, nested cases. Codegen — desugar в If-цепочку. |
+| P2-2b | **Guards в `Выбор`** | `Когда X > 0 И X < 18 => ...` — явный condition после паттерна. В C#/Rust/Scala — `when`/`if`. Отдельный синтаксис (тип + `когда`). |
+| P2-2c | **Or-patterns** | `Когда A \| B => ...` — группировка альтернатив. |
+| P2-2d | **Bind в `Выбор`** | `Когда Ok как V => V.Value` — синтаксический сахар над narrowing. Позволяет короче, чем `R.Value` при длинных именах. |
+| P2-2e | **Destructuring** | `Когда Ok {Value: v} => v` — извлечение полей. Синтаксис без `{}` — открытый вопрос. |
+| P2-2f | **Nested patterns** | `Когда Ok(Point p) => ...` — паттерн внутри паттерна. |
+| P2-2x | **Reachability literals** | Два `Когда 0` — второй недостижим. Сейчас не диагностируется (только type-patterns). |
+| P2-2y | **Platform-types в patterns** | `Когда Запрос => ...` для `X: Запрос \| Массив`. Требует `ТипЗнч(X) = Тип("Запрос")` в desugar. |
 | P2-3 | **`Соответствие<K, V>`** + overload интринсиков | Стандартный контейнер |
 | P2-4 | **Client-context record methods** | Fixpoint по контекстам, per-context helpers |
 | P2-5 | **Cross-module field-functions** | `H.F(args)` где H из другого модуля |

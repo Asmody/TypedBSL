@@ -594,6 +594,7 @@ public sealed class SemanticAnalyzer
             BinaryExprAst b => TypeOfBinary(b, scope),
             UnaryExprAst u => TypeOfUnary(u, scope),
             TernaryExprAst t => TypeOfTernary(t, scope, expected),
+            CaseExprAst c => TypeOfCase(c, scope, expected),
             NewExprAst n => TypeOfNew(n, scope),
             LambdaExprAst lam => TypeOfLambda(lam, scope, expected as FunctionType),
             WaitExprAst w => TypeOf(w.Operand, scope),
@@ -1373,6 +1374,221 @@ public sealed class SemanticAnalyzer
         if (thenType is UnknownType) return elseType;
         if (elseType is UnknownType) return thenType;
         return IsCompatible(thenType, elseType) ? thenType : Type.Unknown;
+    }
+
+    // ───────────── Case (pattern matching) ─────────────
+
+    private Type TypeOfCase(CaseExprAst c, Scope scope, Type? expected)
+    {
+        var selectorType = TypeOf(c.Selector, scope);
+        var selectorVar = c.Selector is IdentifierExprAst id ? id.Name : null;
+
+        var coveredAlts = new HashSet<Type>();
+        var coveredNonUnion = false;
+        var bodyTypes = new List<Type>(c.Branches.Count + (c.Else is null ? 0 : 1));
+
+        foreach (var branch in c.Branches)
+        {
+            var branchType = AnalyzeCaseBranch(
+                branch, selectorType, selectorVar, scope, expected,
+                coveredAlts, ref coveredNonUnion);
+            if (branchType is not null) bodyTypes.Add(branchType);
+        }
+
+        if (c.Else is not null)
+            bodyTypes.Add(AnalyzeCaseElse(c.Else, c.Selector, selectorType, selectorVar, scope, expected, coveredAlts));
+        else
+            CheckCaseExhaustive(c.Span, selectorType, coveredAlts, coveredNonUnion);
+
+        return InferCaseReturn(bodyTypes);
+    }
+
+    /// <summary>
+    /// Анализ одной ветки <c>Когда pattern => body</c>.
+    /// Возвращает тип body или <c>null</c>, если ветка отброшена (ошибка).
+    /// </summary>
+    private Type? AnalyzeCaseBranch(
+        CaseBranchAst branch, Type selectorType, string? selectorVar,
+        Scope scope, Type? expected,
+        HashSet<Type> coveredAlts, ref bool coveredNonUnion)
+    {
+        var branchScope = new NarrowScope(scope);
+
+        if (branch.Pattern is TypeCasePatternAst tp)
+        {
+            var guardType = ResolveCasePattern(tp, scope);
+            if (guardType is null)
+            {
+                Error(tp.Span,
+                    $"Pattern '{tp.TypeName}' должен быть Record или primitive-типом " +
+                    "(Число, Строка, Булево, Дата, Неопределено, Null)");
+                return null;
+            }
+
+            if (!IsCasePatternCompatible(selectorType, guardType))
+            {
+                Error(tp.Span,
+                    $"Паттерн '{tp.TypeName}' несовместим с типом селектора '{selectorType}'");
+                return null;
+            }
+
+            if (!IsCaseBranchReachable(guardType, selectorType, coveredAlts, coveredNonUnion))
+            {
+                Error(tp.Span, $"Недостижимый паттерн '{tp.TypeName}': уже покрыт предыдущей веткой");
+                return null;
+            }
+
+            if (selectorVar is not null)
+            {
+                var kind = scope.Lookup(selectorVar)?.Kind ?? SymbolKind.Variable;
+                branchScope.Shadow(selectorVar, guardType, kind);
+            }
+
+            if (selectorType is UnionType ut)
+            {
+                foreach (var alt in ut.Alternatives)
+                    if (SameType(alt, guardType))
+                        coveredAlts.Add(alt);
+            }
+            else if (SameType(selectorType, guardType))
+            {
+                coveredNonUnion = true;
+            }
+        }
+        else if (branch.Pattern is LiteralCasePatternAst lp)
+        {
+            var litType = LiteralType(lp.Value);
+            if (!IsCasePatternCompatible(selectorType, litType))
+            {
+                Error(lp.Span, $"Литерал несовместим с типом селектора '{selectorType}'");
+                return null;
+            }
+            // Literals не narrows и не участвуют в exhaustive.
+        }
+        else
+        {
+            return null;
+        }
+
+        return TypeOf(branch.Body, branchScope, expected);
+    }
+
+    /// <summary>
+    /// Анализ <c>Иначе => body</c>. Селектор сужается до комплемента
+    /// (альтернативы, не покрытые предыдущими ветками).
+    /// </summary>
+    private Type AnalyzeCaseElse(
+        ExprAst elseBody, ExprAst selector, Type selectorType, string? selectorVar,
+        Scope scope, Type? expected, HashSet<Type> coveredAlts)
+    {
+        var elseScope = new NarrowScope(scope);
+        if (selectorVar is not null && selectorType is UnionType ut)
+        {
+            var remaining = ut.Alternatives
+                .Where(a => !coveredAlts.Any(cv => SameType(cv, a)))
+                .ToList();
+            if (remaining.Count > 0)
+            {
+                var narrowed = remaining.Count == 1
+                    ? remaining[0]
+                    : new UnionType(remaining);
+                var kind = scope.Lookup(selectorVar)?.Kind ?? SymbolKind.Variable;
+                elseScope.Shadow(selectorVar, narrowed, kind);
+            }
+        }
+        return TypeOf(elseBody, elseScope, expected);
+    }
+
+    /// <summary>
+    /// Проверка полноты для <c>Выбор</c> без <c>Иначе</c>.
+    /// Union: все альтернативы должны быть покрыты type-паттернами.
+    /// Non-union: type-паттерн должен совпадать с типом селектора.
+    /// Literals не покрывают — для них нужен <c>Иначе</c>.
+    /// </summary>
+    private void CheckCaseExhaustive(
+        SourceSpan span, Type selectorType,
+        HashSet<Type> coveredAlts, bool coveredNonUnion)
+    {
+        if (selectorType is UnionType ut)
+        {
+            var uncovered = ut.Alternatives
+                .Where(a => !coveredAlts.Any(cv => SameType(cv, a)))
+                .ToList();
+            if (uncovered.Count > 0)
+                Error(span,
+                    $"Выбор без Иначе: не покрыты " +
+                    string.Join(", ", uncovered) +
+                    ". Добавьте ветки или Иначе.");
+            return;
+        }
+        if (!coveredNonUnion)
+            Error(span,
+                "Выбор без Иначе требует, чтобы type-паттерн покрывал тип селектора " +
+                "(либо добавьте Иначе для literal/partial matching).");
+    }
+
+    /// <summary>
+    /// Резолвит паттерн в Record или primitive-тип.
+    /// Qualified (A.Point) → через ProjectContext.Symbols.ResolveQualified.
+    /// Unqualified (Point) → через ResolveRecordType (scope + imports).
+    /// </summary>
+    private Type? ResolveCasePattern(TypeCasePatternAst p, Scope scope)
+    {
+        if (p.TypeName.Parts.Count >= 2)
+        {
+            if (_projectContext?.Symbols is not null)
+            {
+                var mod = p.TypeName.Parts[0];
+                var recName = string.Join(".", p.TypeName.Parts.Skip(1));
+                if (_projectContext.Symbols.ResolveQualified(mod, recName) is RecordType qr)
+                    return qr;
+            }
+            return null;
+        }
+
+        var name = p.TypeName.ToString();
+        var rec = ResolveRecordType(name, scope, emitAmbiguityError: false);
+        if (rec is not null) return rec;
+        var fromName = TypeConversion.FromName(name);
+        if (fromName is PrimitiveType) return fromName;
+        return null;
+    }
+
+    /// <summary>Совместимость pattern-типа с селектором: для union — хотя бы одна альтернатива.</summary>
+    private static bool IsCasePatternCompatible(Type selectorType, Type patternType)
+    {
+        if (selectorType is UnionType ut)
+            return ut.Alternatives.Any(a => TypeCompat.IsCompatible(a, patternType));
+        return TypeCompat.IsCompatible(selectorType, patternType);
+    }
+
+    /// <summary>Достижима ли ветка: не покрыт ли её тип предыдущими.</summary>
+    private static bool IsCaseBranchReachable(
+        Type guardType, Type selectorType,
+        HashSet<Type> coveredAlts, bool coveredNonUnion)
+    {
+        if (selectorType is UnionType ut)
+        {
+            var matching = ut.Alternatives
+                .Where(a => SameType(a, guardType))
+                .ToList();
+            if (matching.Count == 0) return true; // несoвместимость — отдельно
+            return !matching.All(a => coveredAlts.Any(c => SameType(c, a)));
+        }
+        return !(coveredNonUnion && SameType(guardType, selectorType));
+    }
+
+    /// <summary>
+    /// Тип результата <c>Выбор</c>: одиночный, если все ветки дают один тип,
+    /// иначе — union. При наличии <c>Unknown</c> в любой ветке — <c>Unknown</c>
+    /// (permissive, как в ternary).
+    /// </summary>
+    private static Type InferCaseReturn(IReadOnlyList<Type> bodyTypes)
+    {
+        if (bodyTypes.Count == 0) return Type.Unknown;
+        if (bodyTypes.Any(t => t is UnknownType)) return Type.Unknown;
+        if (bodyTypes.Count == 1) return bodyTypes[0];
+        return UnionType.Normalize(bodyTypes);
     }
 
     private Type TypeOfNew(NewExprAst n, Scope scope)
