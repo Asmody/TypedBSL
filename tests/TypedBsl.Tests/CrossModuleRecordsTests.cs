@@ -386,4 +386,27 @@ public class CrossModuleRecordsTests
 
         Assert.Empty(AnalyzeModule(ctx, "B"));
     }
+
+    [Fact]
+    public void Qualified_Guard_Narrows()
+    {
+        var ctx = MakeProject(new[]
+        {
+            ("A", "Record Point(X: Число) Экспорт;", Array.Empty<string>()),
+            ("C", "Record Circle(R: Число) Экспорт;", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            #Использовать "C"
+
+            Функция F(S: A.Point | C.Circle): Число
+                Если ЭтоТипЗнч(S, A.Point) Тогда
+                    Возврат S.X;
+                КонецЕсли;
+                Возврат 0;
+            КонецФункции
+            """, new[] { "A", "C" }),
+        });
+
+        Assert.Empty(AnalyzeModule(ctx, "B"));
+    }
 }

@@ -372,4 +372,38 @@ public class MatchTests
         """, strict: false);
         Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error);
     }
+
+    [Fact]
+    public void Duplicate_Literal_Pattern_Is_Unreachable()
+    {
+        var diags = Analyze("""
+        Функция F(X: Число): Строка
+            Возврат Выбор X
+                Когда 0 => "ноль"
+                Когда 0 => "тоже ноль"
+                Иначе   => "другое"
+            КонецВыбора;
+        КонецФункции
+        """);
+        Assert.Contains(diags, d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("Недостижимый"));
+    }
+
+    [Fact]
+    public void Duplicate_String_Literal_Is_Unreachable()
+    {
+        var diags = Analyze("""
+        Функция F(X: Строка): Число
+            Возврат Выбор X
+                Когда "a" => 1
+                Когда "a" => 2
+                Иначе      => 0
+            КонецВыбора;
+        КонецФункции
+        """);
+        Assert.Contains(diags, d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("Недостижимый"));
+    }
 }

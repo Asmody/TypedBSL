@@ -1223,21 +1223,82 @@ public sealed class SemanticAnalyzer
             core = u.Operand;
         }
 
-        if (core is not CallExprAst { Target: IdentifierExprAst { Name: "ЭтоТипЗнч" } } call)
-            return null;
-        if (call.Arguments.Count < 2) return null;
-        if (call.Arguments[0] is not IdentifierExprAst varArg) return null;
-        if (call.Arguments[1] is not IdentifierExprAst typeArg) return null;
+        // ЭтоТипЗнч(X, T)
+        if (core is CallExprAst { Target: IdentifierExprAst { Name: "ЭтоТипЗнч" } } call)
+        {
+            if (call.Arguments.Count < 2) return null;
+            if (call.Arguments[0] is not IdentifierExprAst varArg) return null;
 
-        var original = scope.Lookup(varArg.Name);
-        if (original is null) return null;
+            var original = scope.Lookup(varArg.Name);
+            if (original is null) return null;
 
-        // Narrowing только для Records — ЭтоТипЗнч проверяет __typedbsl_type,
-        // что есть только у Records. Platform-types не сужаются.
-        var rt = ResolveRecordType(typeArg.Name, scope, emitAmbiguityError: false);
-        if (rt is null) return null;
+            var typeArgExpr = call.Arguments[1];
+            if (typeArgExpr is null) return null;
+            var rt = ResolveTypeArg(typeArgExpr, scope);
+            if (rt is null) return null;
 
-        return (varArg.Name, rt, negated, original.Kind);
+            return (varArg.Name, rt, negated, original.Kind);
+        }
+
+        // X <> Неопределено  /  X = Неопределено  (или Null)
+        if (core is BinaryExprAst { Op: BinaryOp.Neq or BinaryOp.Eq } bin)
+        {
+            var varSide = bin.Left;
+            var constSide = bin.Right;
+            if (IsUndefinedOrNullLiteral(varSide) && !IsUndefinedOrNullLiteral(constSide))
+                (varSide, constSide) = (constSide, varSide);  // инверсия сторон
+            if (varSide is not IdentifierExprAst varId) return null;
+            if (!IsUndefinedOrNullLiteral(constSide)) return null;
+
+            var original = scope.Lookup(varId.Name);
+            if (original is null) return null;
+
+            var nullType = constSide is LiteralExprAst { Kind: LiteralKind.Null }
+                ? Type.Null
+                : Type.Undefined;
+
+            // Neq: "X не null" → Negated=true (complement), GuardType=nullType.
+            // Eq:  "X = null"  → Negated=false (Shadow nullType).
+            // НЕ снаружи инвертирует.
+            var finalNegated = negated ^ (bin.Op == BinaryOp.Neq);
+            return (varId.Name, nullType, finalNegated, original.Kind);
+        }
+
+        return null;
+    }
+
+    private static bool IsUndefinedOrNullLiteral(ExprAst expr)
+        => expr is LiteralExprAst { Kind: LiteralKind.Undefined or LiteralKind.Null };
+
+    /// <summary>
+    /// Резолвит второй аргумент <c>ЭтоТипЗнч</c>:
+    /// unqualified (Point) → ResolveRecordType;
+    /// qualified (A.Point через MemberAccessExprAst) → ProjectContext.Symbols.
+    /// </summary>
+    private RecordType? ResolveTypeArg(ExprAst arg, Scope scope)
+    {
+        if (arg is IdentifierExprAst id)
+            return ResolveRecordType(id.Name, scope, emitAmbiguityError: false);
+
+        if (arg is MemberAccessExprAst m)
+        {
+            var parts = new List<string>();
+            ExprAst current = m;
+            while (current is MemberAccessExprAst mm)
+            {
+                parts.Insert(0, mm.Member);
+                current = mm.Target;
+            }
+            if (current is not IdentifierExprAst root) return null;
+            parts.Insert(0, root.Name);
+
+            if (parts.Count < 2 || _projectContext?.Symbols is null) return null;
+            var mod = parts[0];
+            var recName = string.Join(".", parts.Skip(1));
+            return _projectContext.Symbols.ResolveQualified(mod, recName) as RecordType;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -1369,8 +1430,23 @@ public sealed class SemanticAnalyzer
     private Type TypeOfTernary(TernaryExprAst t, Scope scope, Type? expected)
     {
         TypeOf(t.Condition, scope);
-        var thenType = TypeOf(t.Then, scope, expected);
-        var elseType = TypeOf(t.Else, scope, expected);
+
+        // Narrowing: ?(ЭтоТипЗнч(X, A), X.Field, ...) — then видит X = A,
+        // else — комплемент. Тот же механизм, что в IfStmtAst, но без цепочки
+        // ИначеЕсли (ternary двухветочный).
+        var guard = MatchTypeGuard(t.Condition, scope);
+        var narrowings = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+
+        var thenScope = new NarrowScope(scope);
+        ApplyGuard(thenScope, guard, narrowings, scope);
+        var thenType = TypeOf(t.Then, thenScope, expected);
+
+        var elseNarrowings = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+        AccumulateNegative(elseNarrowings, guard, scope);
+        var elseScope = new NarrowScope(scope);
+        ApplyNarrowings(scope, elseScope, elseNarrowings);
+        var elseType = TypeOf(t.Else, elseScope, expected);
+
         if (thenType is UnknownType) return elseType;
         if (elseType is UnknownType) return thenType;
         return IsCompatible(thenType, elseType) ? thenType : Type.Unknown;
@@ -1384,6 +1460,7 @@ public sealed class SemanticAnalyzer
         var selectorVar = c.Selector is IdentifierExprAst id ? id.Name : null;
 
         var coveredAlts = new HashSet<Type>();
+        var coveredLiterals = new HashSet<object>();
         var coveredNonUnion = false;
         var bodyTypes = new List<Type>(c.Branches.Count + (c.Else is null ? 0 : 1));
 
@@ -1391,7 +1468,7 @@ public sealed class SemanticAnalyzer
         {
             var branchType = AnalyzeCaseBranch(
                 branch, selectorType, selectorVar, scope, expected,
-                coveredAlts, ref coveredNonUnion);
+                coveredAlts, coveredLiterals, ref coveredNonUnion);
             if (branchType is not null) bodyTypes.Add(branchType);
         }
 
@@ -1410,7 +1487,7 @@ public sealed class SemanticAnalyzer
     private Type? AnalyzeCaseBranch(
         CaseBranchAst branch, Type selectorType, string? selectorVar,
         Scope scope, Type? expected,
-        HashSet<Type> coveredAlts, ref bool coveredNonUnion)
+        HashSet<Type> coveredAlts, HashSet<object> coveredLiterals, ref bool coveredNonUnion)
     {
         var branchScope = new NarrowScope(scope);
 
@@ -1463,7 +1540,18 @@ public sealed class SemanticAnalyzer
                 Error(lp.Span, $"Литерал несовместим с типом селектора '{selectorType}'");
                 return null;
             }
-            // Literals не narrows и не участвуют в exhaustive.
+            // Reachability: тот же literal уже покрыт выше.
+            var litKey = lp.Value.Kind switch
+            {
+                LiteralKind.Undefined => (object)"__undefined__",
+                LiteralKind.Null => (object)"__null__",
+                _ => lp.Value.Value ?? (object)"__unknown__",
+            };
+            if (!coveredLiterals.Add(litKey))
+            {
+                Error(lp.Span, "Недостижимый литерал: уже покрыт предыдущей веткой");
+                return null;
+            }
         }
         else
         {

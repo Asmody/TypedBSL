@@ -290,4 +290,134 @@ public class UnionNarrowingTests
         """);
         Assert.Empty(diags);
     }
+
+    // ───────────── Ternary narrowing ─────────────
+
+    [Fact]
+    public void Ternary_Then_Narrows()
+    {
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Возврат ?(ЭтоТипЗнч(S, Point), S.X, 0);
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Ternary_Else_Narrows_To_Complement()
+    {
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Возврат ?(ЭтоТипЗнч(S, Point), S.X, S.R);
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Ternary_Without_Guard_No_Narrowing()
+    {
+        // Без guard — narrowing не активируется.
+        var diags = Analyze("""
+        Функция F(X: Число): Число
+            Возврат ?(X > 0, X, 0);
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Ternary_Then_Narrowing_Does_Not_Leak_To_Outer_Scope()
+    {
+        // Narrowing в thenScope не влияет на elseScope и внешний scope.
+        // S после ternary — всё ещё union.
+        var diags = Analyze("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            N = ?(ЭтоТипЗнч(S, Point), S.X, 0);
+            Возврат S.X;
+        КонецФункции
+        """);
+        Assert.Contains(diags, d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("union"));
+    }
+
+    // ───────────── X <> Неопределено narrowing ─────────────
+
+    [Fact]
+    public void Neq_Undefined_Narrows_Union()
+    {
+        var diags = Analyze("""
+        Record Ok(Value: Число) Экспорт
+
+        Функция F(R: Ok | Неопределено): Число
+            Если R <> Неопределено Тогда
+                Возврат R.Value;
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Eq_Undefined_Narrows_Else()
+    {
+        var diags = Analyze("""
+        Record Ok(Value: Число) Экспорт
+
+        Функция F(R: Ok | Неопределено): Число
+            Если R = Неопределено Тогда
+                Возврат 0;
+            Иначе
+                Возврат R.Value;
+            КонецЕсли;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Not_Eq_Undefined_Is_Neq()
+    {
+        // Скобки обязательны: НЕ R = Неопределено ≡ (НЕ R) = Неопределено
+        // (как в C#/TS/Rust). Для negation of comparison — НЕ (R = ...).
+        var diags = Analyze("""
+        Record Ok(Value: Число) Экспорт
+
+        Функция F(R: Ok | Неопределено): Число
+            Если НЕ (R = Неопределено) Тогда
+                Возврат R.Value;
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Neq_Null_Narrows_Union()
+    {
+        var diags = Analyze("""
+        Record Ok(Value: Число) Экспорт
+
+        Функция F(R: Ok | Null): Число
+            Если R <> Null Тогда
+                Возврат R.Value;
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
 }
