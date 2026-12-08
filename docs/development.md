@@ -79,8 +79,13 @@ narrowing в лямбде/аргументе. Shadowing через `NarrowScope`
 - **Позиция pass'а** — после `SemanticAnalyzePass`, до `RecordResolvePass`.
   Это позволяет новым `ЭтоТипЗнч(X, Ok)` попасть в `RecordResolvePass` (cross-module).
 - **Temp-переменные** — `__match_N`, `__sel_N`. Nested cases нумеруются глобально.
-- **Init `temp = Неопределено`** — защита от uninit в не-exhaustive runtime (на случай
-  если проверка exhaustive что-то пропустит — runtime вернёт `Неопределено`, а не упадёт).
+- **Без `Перем` и без `init = Неопределено`.** Exhaustive check — `Error`, не
+  `Warning`, поэтому не-exhaustive код до codegen'а не доходит. В 1С `__match_0 = ...`
+  внутри функции auto-создаёт local — как и в других helpers (`__res`, `__acc`,
+  `__cap_N`). Защитный init был бы мёртвым кодом и шумом в output'е.
+- **`LocalVars` функции не расширяются** для temp'ов. Если когда-нибудь
+  понадобится `Перем` (например, для shadow module var в редком коллизионном
+  случае), это будет **осознанным** решением с диагностикой потенциальной коллизии.
 - **Только в `X = Case` и `Возврат Case`** — другие позиции дают Error. Это осознанно:
   If-цепочка в expression-позицию не вставить без CPS-трансформации.
 - **`ResolveRecordArg`** — для local Record → identifier (codegen развернёт в строку);
