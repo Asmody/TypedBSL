@@ -567,12 +567,27 @@ public class BslCodeGeneratorTests
     }
 
     [Fact]
-    public void Empty_Array_Literal_Is_Desugared()
+    public void Empty_Array_Literal_Is_New_Massiv()
     {
         var r = Generate("Перем X; X = [];");
         Assert.True(r.Success, string.Join("; ", r.Diagnostics));
-        Assert.Contains("X = __typedbsl_array_0();", r.Code);
-        Assert.Contains("Функция __typedbsl_array_0()", r.Code);
+        // [] — прямой Новый Массив, без helper'а
+        Assert.Contains("X = Новый Массив;", r.Code);
+        Assert.DoesNotContain("__typedbsl_array_0", r.Code);
+    }
+
+    [Fact]
+    public void Empty_Array_In_Return_Is_New_Massiv()
+    {
+        // Реальный кейс из playground: Возврат [] в функции
+        var r = Generate("""
+    Функция Пустой(): Массив
+        Возврат [];
+    КонецФункции
+    """);
+        Assert.True(r.Success, string.Join("; ", r.Diagnostics));
+        Assert.Contains("Возврат Новый Массив;", r.Code);
+        Assert.DoesNotContain("__typedbsl_array_0", r.Code);
     }
 
     [Fact]

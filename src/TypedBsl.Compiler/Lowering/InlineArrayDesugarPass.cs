@@ -266,6 +266,17 @@ internal sealed class InlineArrayDesugarer
 
     private ExprAst DesugarArrayLiteral(ArrayLiteralExprAst arr, List<StmtAst> prologue)
     {
+        // Пустой литерал [] → Новый Массив.
+        // Helper __typedbsl_array_0() — избыточная обёртка. В отличие от [X, Y, ...],
+        // здесь нет ни элементов для добавления, ни spread'а. Семантически это
+        // литерал с известным типом (ArrayType, проверен семантикой раньше).
+        if (arr.Elements.Count == 0)
+            return new NewExprAst(
+                arr.Span,
+                new QualifiedName(new[] { "Массив" }),
+                TypeExpr: null,
+                Arguments: Array.Empty<ExprAst?>());
+
         var rewritten = new List<ArrayElementAst>(arr.Elements.Count);
         foreach (var el in arr.Elements)
             rewritten.Add(el with { Value = RewriteExpr(el.Value, prologue) });
