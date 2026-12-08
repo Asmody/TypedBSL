@@ -25,6 +25,10 @@ public static class TypeUnifier
             case ArrayType ap when actual is ArrayType aa:
                 return TryUnifyInto(subst, ap.Element, aa.Element);
 
+            case MapType mp when actual is MapType ma:
+                return TryUnifyInto(subst, mp.Key, ma.Key)
+                    && TryUnifyInto(subst, mp.Value, ma.Value);
+
             case FunctionType fp when actual is FunctionType fa:
                 if (fp.Parameters.Count != fa.Parameters.Count) return false;
                 for (int i = 0; i < fp.Parameters.Count; i++)
@@ -53,6 +57,9 @@ public static class TypeUnifier
         {
             TypeVarType tv when subst.TryGetValue(tv.Name, out var r) => r,
             ArrayType at => new ArrayType(Substitute(at.Element, subst)),
+            MapType mt => new MapType(
+                Substitute(mt.Key, subst),
+                Substitute(mt.Value, subst)),
             FunctionType ft => new FunctionType(
                 ft.Parameters.Select(p => Substitute(p, subst)).ToArray(),
                 Substitute(ft.Return, subst)),
@@ -71,6 +78,7 @@ public static class TypeUnifier
     {
         TypeVarType => true,
         ArrayType at => HasTypeVars(at.Element),
+        MapType mt => HasTypeVars(mt.Key) || HasTypeVars(mt.Value),
         FunctionType ft => ft.Parameters.Any(HasTypeVars) || HasTypeVars(ft.Return),
         StructType st => st.Fields.Values.Any(HasTypeVars),
         UnionType ut => ut.Alternatives.Any(HasTypeVars),

@@ -409,4 +409,53 @@ public class CrossModuleRecordsTests
 
         Assert.Empty(AnalyzeModule(ctx, "B"));
     }
+
+    // ───────────── Map с cross-module Records ─────────────
+
+    [Fact]
+    public void Map_CrossModule_Record_As_Value()
+    {
+        var ctx = MakeProject(new[]
+        {
+            ("A", "Record Point(X: Число) Экспорт;", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+
+            Функция F(M: Соответствие<Строка, Point>): Число
+                Для Каждого Пара Из M Цикл
+                    Возврат Пара.Значение.X;
+                КонецЦикла;
+                Возврат 0;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Empty(AnalyzeModule(ctx, "B"));
+    }
+
+    [Fact]
+    public void Map_Qualified_Record_As_Value_Resolves_To_RecordType()
+    {
+        // Ключевой тест: если A.Point внутри Соответствие → RecordType(A.Point),
+        // то Пара.Значение.NonExistent даёт ошибку «no field».
+        // Если NamedType("A.Point") → Unknown, ошибки нет.
+        var ctx = MakeProject(new[]
+        {
+            ("A", "Record Point(X: Число) Экспорт;", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+
+            Функция F(M: Соответствие<Строка, A.Point>): Число
+                Для Каждого Пара Из M Цикл
+                    Возврат Пара.Значение.NonExistent;
+                КонецЦикла;
+                Возврат 0;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Contains(AnalyzeModule(ctx, "B"), d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("NonExistent"));
+    }
 }

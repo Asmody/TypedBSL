@@ -92,6 +92,9 @@ public static class TypeConversion
         if (name == "Массив" && args.Count == 1)
             return new ArrayType(FromRef(args[0]));
 
+        if (name == "Соответствие" && args.Count == 2)
+            return new MapType(FromRef(args[0]), FromRef(args[1]));
+
         return MapNamed(name);
     }
 
@@ -112,6 +115,11 @@ public static class TypeConversion
         var args = n.TypeArgsOrEmpty;
         if (name == "Массив" && args.Count == 1)
             return new ArrayType(FromRefWithTypeVars(args[0], typeVars, typeVarBounds));
+
+        if (name == "Соответствие" && args.Count == 2)
+            return new MapType(
+                FromRefWithTypeVars(args[0], typeVars, typeVarBounds),
+                FromRefWithTypeVars(args[1], typeVars, typeVarBounds));
 
         return MapNamed(name);
     }

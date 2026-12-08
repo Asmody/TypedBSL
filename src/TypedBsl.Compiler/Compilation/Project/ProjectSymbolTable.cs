@@ -119,6 +119,15 @@ public sealed class ProjectSymbolTable
                         named.TypeArgsOrEmpty[0], currentModule, usings, typeVars));
                 }
 
+                // Соответствие<K, V> — рекурсивно
+                if (name.Equals("Соответствие", StringComparison.OrdinalIgnoreCase)
+                    && named.TypeArgsOrEmpty.Count == 2)
+                {
+                    var k = Resolve(named.TypeArgsOrEmpty[0], currentModule, usings, typeVars);
+                    var v = Resolve(named.TypeArgsOrEmpty[1], currentModule, usings, typeVars);
+                    return new MapType(k, v);
+                }
+
                 // P1-5: квалифицированное имя A.Point — прямой lookup в
                 // recordsByQualified (ключи вида "A.Point"). Без этого
                 // "A.Point" уходит в unqualified-поиск и не находится.

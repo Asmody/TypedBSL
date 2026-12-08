@@ -22,18 +22,21 @@ public static class TypeCompat
         //   T: Bound ⊑ Bound
         // Обратное неверно: Bound ⊄ T: Bound (нельзя положить произвольный
         // Point в слот T: Point — T может быть более узким подтипом).
-        //
-        // Unwrap делаем до общего TypeVar-guard'а, иначе он сработает раньше
-        // и вернёт false для T: Point против Point.
         if (value is TypeVarType { Bound: not null } vtv)
             return IsCompatible(target, vtv.Bound);
 
-        // TypeVar без bound или в позиции target — несовместим со всем,
-        // кроме самого себя (record-равенство сработало выше) и Unknown.
-        if (target is TypeVarType || value is TypeVarType) return false;
+        // Union-правила — ДО TypeVar-guard, ПОСЛЕ TypeVar-unwrap.
+        //
+        // Причина: `IsCompatible(T|U, T)` (value = TypeVar, target = union)
+        // — это `Возврат X` из generic-функции `F<T>(): T | U`, где `X: T`.
+        // TypeVar-guard ниже вернул бы `false` (TypeVar в value-позиции),
+        // но семантически `T` покрыт альтернативой `T` — должно быть `true`.
+        //
+        // TypeVar-guard остаётся после union-правил и корректно ловит случаи
+        // target-позиции: `IsCompatible(T, X)`, `IsCompatible(T, Union([...]))`
+        // — там `IsCompatible` рекурсивно дойдёт до guard'а на `IsCompatible(T, alt)`.
 
         // Union в value-позиции: каждый альтернатив должен быть совместим с target.
-        // Это строгая позиция — Union([A,B]) нельзя присвоить в A, если B не A.
         if (value is UnionType uv)
             return uv.Alternatives.All(v => IsCompatible(target, v));
 
@@ -43,6 +46,10 @@ public static class TypeCompat
         if (target is UnionType ut)
             return ut.Alternatives.Any(t => IsCompatible(t, value));
 
+        // TypeVar без bound или в позиции target — несовместим со всем,
+        // кроме самого себя (record-равенство сработало выше) и Unknown.
+        if (target is TypeVarType || value is TypeVarType) return false;
+        
         if (target is FunctionType ft && value is FunctionType fv)
             return IsFunctionCompatible(ft, fv);
 
@@ -52,6 +59,15 @@ public static class TypeCompat
             return true;
         if (target is ArrayType tat && value is ArrayType tav)
             return IsCompatible(tat.Element, tav.Element);
+        // MapType ↔ MapType — ковариантность по K и V
+        if (target is MapType tmt && value is MapType tmv)
+            return IsCompatible(tmt.Key, tmv.Key) && IsCompatible(tmt.Value, tmv.Value);
+
+        // Named("Соответствие") ↔ MapType — как Named("Массив") ↔ ArrayType
+        if (target is NamedType tmtn && tmtn.QualifiedName == "Соответствие" && value is MapType)
+            return true;
+        if (target is MapType && value is NamedType vmtn && vmtn.QualifiedName == "Соответствие")
+            return true;
 
         // ───────────── Record ─────────────
 

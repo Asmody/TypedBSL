@@ -303,9 +303,19 @@ public sealed class SemanticAnalyzer
                 CheckBlock(fs.Body, scope, returnType);
                 break;
             case ForEachStmtAst fe:
-                TypeOf(fe.In, scope);
-                CheckBlock(fe.Body, scope, returnType);
-                break;
+                {
+                    // Переменная цикла — shadowing через NarrowScope:
+                    //   • внутри тела X = элемент коллекции (ElementTypeOf)
+                    //   • снаружи цикла — как было (function-scoped семантика 1С
+                    //     для *новых* переменных через NarrowScope.TryDeclare → parent;
+                    //     для X — shadowing, отличается от 1С, см. limitations.md)
+                    var inType = TypeOf(fe.In, scope);
+                    var elemType = ElementTypeOf(inType);
+                    var iterScope = new NarrowScope(scope);
+                    iterScope.Shadow(fe.Variable, elemType, SymbolKind.Variable);
+                    CheckBlock(fe.Body, iterScope, returnType);
+                    break;
+                }
             case TryStmtAst t:
                 CheckBlock(t.TryBody, scope, returnType);
                 CheckBlock(t.ExceptBody, scope, returnType);
@@ -488,6 +498,15 @@ public sealed class SemanticAnalyzer
                 return new ArrayType(inner);
             }
 
+            // Параметризованный Соответствие<K, V>
+            if (name.Equals("Соответствие", StringComparison.OrdinalIgnoreCase)
+                && named.TypeArgsOrEmpty.Count == 2)
+            {
+                var k = ResolveTypeRef(named.TypeArgsOrEmpty[0], scope, typeVars, typeVarBounds);
+                var v = ResolveTypeRef(named.TypeArgsOrEmpty[1], scope, typeVars, typeVarBounds);
+                return new MapType(k, v);
+            }
+
             // P1-5: квалифицированное имя A.Point → cross-module RecordType.
             // Без этого "A.Point" уходит в scope.Lookup (unqualified) → null,
             // затем ResolveUnqualified → null, затем NamedType("A.Point").
@@ -562,6 +581,16 @@ public sealed class SemanticAnalyzer
                 var inner = ResolveTypeRefWithRecords(
                     named.TypeArgsOrEmpty[0], scope, typeVars, records);
                 return new ArrayType(inner);
+            }
+
+            if (name.Equals("Соответствие", StringComparison.OrdinalIgnoreCase)
+                && named.TypeArgsOrEmpty.Count == 2)
+            {
+                var k = ResolveTypeRefWithRecords(
+                    named.TypeArgsOrEmpty[0], scope, typeVars, records);
+                var v = ResolveTypeRefWithRecords(
+                    named.TypeArgsOrEmpty[1], scope, typeVars, records);
+                return new MapType(k, v);
             }
 
             if (records.TryGetValue(name, out var rt))
@@ -1403,9 +1432,24 @@ public sealed class SemanticAnalyzer
     private static string? NormalizeForPlatformLookup(Type t) => t switch
     {
         ArrayType => "Массив",
+        MapType => "Соответствие",
         StructType => "Структура",
         NamedType nt => nt.QualifiedName,
         _ => null,
+    };
+
+    /// <summary>
+    /// Тип элемента итерации: для <c>Массив&lt;T&gt;</c> — <c>T</c>,
+    /// для <c>Соответствие&lt;K, V&gt;</c> — <c>StructType{Ключ: K, Значение: V}</c>.
+    /// Для типов без параметров (<c>NamedType("Массив")</c>, <c>NamedType("Соответствие")</c>)
+    /// и неподдерживаемых контейнеров — <c>Unknown</c> (без диагностики:
+    /// валидация «итерируемости» — отдельная задача).
+    /// </summary>
+    private static Type ElementTypeOf(Type collectionType) => collectionType switch
+    {
+        ArrayType at => at.Element,
+        MapType mt => mt.ElementType,
+        _ => Type.Unknown,
     };
 
     private Type TypeOfUnary(UnaryExprAst u, Scope scope)
