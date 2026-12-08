@@ -58,34 +58,41 @@ public sealed class BslCodeGenerator
 
         CollectRecordContexts(module);
 
-        // ─── Объединённый эмит: preprocessors + functions + top-level,
-        //     отсортированные по Span.Line. Это решает проблему, что
-        //     `#Область` из начала файла (TopLevelStatements) эмитилась
-        //     в конце (после всех функций).
+        // ─── Разделение user-деклараций и сгенерированных помощников.
+        //     Пользователь читает свой код сверху, helpers — в конце под
+        //     разделителем. Иначе `invoke` и `array_10` идут вперемешку
+        //     с `Процедура Тест` и читать невозможно.
+        var userFuncs = module.Declarations
+            .Where(f => !f.Name.StartsWith("__typedbsl_", StringComparison.Ordinal))
+            .ToList();
+        var helperFuncs = module.Declarations
+            .Where(f => f.Name.StartsWith("__typedbsl_", StringComparison.Ordinal))
+            .ToList();
+
         var body = new StringBuilder();
 
-        var allItems = new List<(int Line, int Column, Action<StringBuilder> Emit)>();
+        // ─── User-часть: функции + preprocessors + top-level, сортировка по Span.Line
+        var userItems = new List<(int Line, int Column, Action<StringBuilder> Emit)>();
 
-        foreach (var f in module.Declarations)
+        foreach (var f in userFuncs)
         {
             foreach (var p in f.PreprocessorsOrEmpty)
             {
                 var pre = p;
-                allItems.Add((pre.Span.Line, pre.Span.Column,
+                userItems.Add((pre.Span.Line, pre.Span.Column,
                     sb => EmitStmtCore(sb, pre, 0)));
             }
             var fn = f;
-            allItems.Add((fn.Span.Line, fn.Span.Column,
+            userItems.Add((fn.Span.Line, fn.Span.Column,
                 sb => EmitFuncDecl(sb, fn)));
         }
         foreach (var s in module.TopLevelStatements.Statements)
         {
             var st = s;
-            allItems.Add((st.Span.Line, st.Span.Column,
+            userItems.Add((st.Span.Line, st.Span.Column,
                 sb => EmitStmt(sb, st, 0)));
         }
-
-        allItems.Sort((a, b) =>
+        userItems.Sort((a, b) =>
         {
             var cmp = a.Line.CompareTo(b.Line);
             return cmp != 0 ? cmp : a.Column.CompareTo(b.Column);
@@ -93,21 +100,40 @@ public sealed class BslCodeGenerator
 
         var savedContext = _currentContext;
         _currentContext = module.DefaultContext;
-        foreach (var item in allItems)
+        foreach (var item in userItems)
             item.Emit(body);
         _currentContext = savedContext;
 
-        foreach (var h in _helpers) { body.AppendLine(); body.Append(h); }
+        // ─── Разделитель перед блоком helpers (только если блок не пуст)
+        var hasHelperBlock = helperFuncs.Count > 0
+            || _helpers.Count > 0
+            || module.RecordsOrEmpty.Count > 0;
 
+        if (hasHelperBlock)
+        {
+            body.AppendLine();
+            body.AppendLine("// ============================================================");
+            body.AppendLine("// Сгенерированные помощники");
+            body.AppendLine("// ============================================================");
+        }
+
+        // ─── Helper-функции из lowering-проходов (lambda/materialized/invoke).
+        //     Порядок — как в module.Declarations, без сортировки по Line:
+        //     у синтетических функций SourceSpan может быть None или указывать
+        //     на исходный узел, что не соответствует их позиции в выходе.
+        foreach (var f in helperFuncs)
+            EmitFuncDecl(body, f);
+
+        // ─── Inline-helpers интринсиков (map/filter/reduce/array/struct_set)
+        foreach (var h in _helpers)
+        {
+            body.AppendLine();
+            body.Append(h);
+        }
+
+        // ─── Record-конструкторы
         foreach (var record in module.RecordsOrEmpty)
         {
-            // Helper генерится для КАЖДОГО Record'а, даже неиспользуемого.
-            // Иначе в playground пользователь набирает `Record Вася(...)` и не видит
-            // результата, пока не создаст экземпляр. Непредсказуемо. Мёртвый код
-            // не критичен, DCE — отдельный проход в будущем.
-            //
-            // Контекст для неиспользуемого Record'а — module.DefaultContext
-            // (Server в форме, Server в ServerCommon, Client в Client-модуле).
             var contexts = _recordUsageContexts.TryGetValue(record.Name, out var c)
                 ? c
                 : new HashSet<MethodContext> { module.DefaultContext };

@@ -167,8 +167,11 @@ public class BlockLambdaTests
     """);
         Assert.True(r.Success, string.Join("; ", r.Diagnostics));
         Assert.Contains("__typedbsl_make_lambda_0", r.Code);
-        // Void: тело возвращает Неопределено (неявно)
-        Assert.Contains("Функция __typedbsl_lambda_0(__a_0)", r.Code);
+        // Void block-лямбда — процедура, не функция.
+        // Диспетчер вызывает её без Возврат, потом возвращает Неопределено.
+        Assert.Contains("Процедура __typedbsl_lambda_0(__a_0)", r.Code);
+        Assert.Contains("__typedbsl_lambda_0(__a_0);", r.Code);
+        Assert.Contains("Возврат Неопределено;", r.Code);
     }
 
     [Fact]

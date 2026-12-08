@@ -61,6 +61,7 @@ internal sealed class LambdaMaterializer
         IReadOnlyList<string> OriginalCaptureNames,
         IReadOnlyList<string> SyntheticCaptureNames,
         IReadOnlyList<string> SyntheticParamNames,
+        bool IsProcedure,
         FuncDeclAst BodyFunc,
         FuncDeclAst MakeFunc);
 
@@ -333,6 +334,13 @@ internal sealed class LambdaMaterializer
         var ownerContext = _currentContext;
         var isExport = _runtimeMode;
 
+        // Void-лямбда: block-body без `Возврат <значение>`.
+        // AstBuilder.ExtractEffectiveReturn кладёт LiteralExprAst(Undefined)
+        // в lam.Body, если последний Возврат не найден.
+        // Такая лямбда должна генерироваться как Процедура, не Функция.
+        var isProcedure = lam.BlockBody is not null
+            && lam.Body is LiteralExprAst { Kind: LiteralKind.Undefined };
+
         var bodyMapping = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < lam.Params.Count; i++)
             bodyMapping[lam.Params[i].Name] = syntheticParams[i];
@@ -358,7 +366,7 @@ internal sealed class LambdaMaterializer
                 lam.Span, bodyName, allParams,
                 localVars, ReturnType: null,
                 Body: newBlock,
-                IsFunction: true, IsExport: isExport, IsAsync: false,
+                IsFunction: !isProcedure, IsExport: isExport, IsAsync: false,
                 CompilerDirectives: Array.Empty<string>(), Context: ownerContext);
         }
         else
@@ -418,6 +426,7 @@ internal sealed class LambdaMaterializer
         var mat = new MaterializedLambda(
             id, ownerContext, bodyName, makeName,
             originalCaptures, syntheticCaptures, syntheticParams,
+            isProcedure,
             bodyFunc, makeFunc);
         _materialized.Add(mat);
         return mat;
@@ -553,13 +562,31 @@ internal sealed class LambdaMaterializer
 
             var call = new CallExprAst(span,
                 new IdentifierExprAst(span, m.BodyName), callArgs);
-            var ret = new ReturnStmtAst(span, call);
 
-            stmts.Add(new IfStmtAst(
-                span, nameCheck,
-                new BlockStmtAst(span, new[] { (StmtAst)ret }),
-                Array.Empty<(ExprAst, BlockStmtAst)>(),
-                ElseBody: null));
+            if (m.IsProcedure)
+            {
+                // Void-лямбда: вызываем процедуру, возвращаем Неопределено.
+                // Иначе в BSL `Возврат __typedbsl_lambda_0(__a_0);` даст ошибку
+                // «обращение к процедуре как к функции» на этапе выполнения 1С.
+                var callStmt = new CallStmtAst(span, call);
+                var retUndef = new ReturnStmtAst(span,
+                    new LiteralExprAst(span, null, LiteralKind.Undefined));
+
+                stmts.Add(new IfStmtAst(
+                    span, nameCheck,
+                    new BlockStmtAst(span, new[] { (StmtAst)callStmt, (StmtAst)retUndef }),
+                    Array.Empty<(ExprAst, BlockStmtAst)>(),
+                    ElseBody: null));
+            }
+            else
+            {
+                var ret = new ReturnStmtAst(span, call);
+                stmts.Add(new IfStmtAst(
+                    span, nameCheck,
+                    new BlockStmtAst(span, new[] { (StmtAst)ret }),
+                    Array.Empty<(ExprAst, BlockStmtAst)>(),
+                    ElseBody: null));
+            }
         }
 
         var errorMessage = new CallExprAst(
