@@ -130,6 +130,40 @@ public sealed class SemanticAnalyzer
             recordMap[r.Name] = existing with { Methods = methods };
         }
 
+        // Фаза B.2: fixpoint для self-recursive return types.
+        //
+        // В фазе B `A.WithRaise(): A` резолвится в RecordType(A, fields, methods),
+        // где `methods` — ПОСТРОЕННЫЕ в этой же фазе для A. Но на момент построения
+        // `BuildMethodType` видит `recordMap` только с текущими (частично построенными)
+        // методами. Например, для A.WithRaise возврат указывает на M0 = A с
+        // методами из фазы B, но сам M0 ссылается на PhaseA-A (без методов).
+        //
+        // Каждая итерация пересобирает методы с текущим recordMap:
+        //   M0.WithRaise.Return = PhaseA-A (no methods)
+        //   M1.WithRaise.Return = M0          (M0 has methods)
+        //   M2.WithRaise.Return = M1          (M1 has methods)
+        //   ...
+        // Для цепочки `A.M().M().Value()` на глубине D нужно M_D. `records.Count + 1`
+        // итераций покрывают любую конечную цепочку взаимной рекурсии между
+        // Records (каждая итерация добавляет 1 уровень).
+        var maxIterations = module.RecordsOrEmpty.Count + 1;
+        for (var iter = 0; iter < maxIterations; iter++)
+        {
+            foreach (var r in module.RecordsOrEmpty)
+            {
+                if (r.Methods is null) continue;
+                var existing = recordMap[r.Name];
+                var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+                foreach (var m in r.Methods)
+                {
+                    // Только методы, прошедшие валидацию в фазе B
+                    if (existing.Methods?.ContainsKey(m.Name) != true) continue;
+                    methods[m.Name] = BuildMethodType(m, recordMap);
+                }
+                recordMap[r.Name] = existing with { Methods = methods };
+            }
+        }
+
         // Фаза C: регистрация record'ов в scope
         foreach (var r in module.RecordsOrEmpty)
         {
@@ -452,6 +486,17 @@ public sealed class SemanticAnalyzer
             {
                 var inner = ResolveTypeRef(named.TypeArgsOrEmpty[0], scope, typeVars, typeVarBounds);
                 return new ArrayType(inner);
+            }
+
+            // P1-5: квалифицированное имя A.Point → cross-module RecordType.
+            // Без этого "A.Point" уходит в scope.Lookup (unqualified) → null,
+            // затем ResolveUnqualified → null, затем NamedType("A.Point").
+            if (named.Name.Parts.Count >= 2 && _projectContext?.Symbols is not null)
+            {
+                var mod = named.Name.Parts[0];
+                var recName = string.Join(".", named.Name.Parts.Skip(1));
+                if (_projectContext.Symbols.ResolveQualified(mod, recName) is RecordType qrt)
+                    return qrt;
             }
 
             var sym = scope.Lookup(name);

@@ -6,9 +6,10 @@
 |---|---|---|
 | P1-1 | **Bounds generics** `<T: Число>` | ✅ Реализовано. Снимает `T + 1` в generic-телах |
 | P1-2 | **Комментарии (leading)** | ✅ Реализовано. Для code review |
-| P1-3 | **`ProjectSymbolTable` — self-recursive методы** | ✅ Реализовано. `A.M().M()` — второй `.M()` не работает |
+| P1-3 | **Self-recursive методы** | ✅ Реализовано: fixpoint в `SemanticAnalyzer.CollectModuleDeclarations` (Phase B.2) и `ProjectSymbolTable.Build` (Pass 2c). `N+1` итераций (N = число Records) для цепочек взаимной рекурсии. |
+| P1-3b | **Self-recursive field types** | `Record A(Inner: A)` — `Inner` резолвится в `NamedType("A")` вместо `RecordType(A, ...)` (Phase A ещё не построила A при построении полей A). Требует отдельного fixpoint для полей. Отдельная задача. |
 | P1-4 | **Cross-module Records в полях других Records** | ✅ Реализовано. `Record Container(Inner: Point) Экспорт` в A — `Inner: NamedType("Point")` |
-| P1-5 | **Qualified type names в аннотациях** `Перем P: A.Point` | Сейчас только unqualified через `#Использовать` |
+| P1-5 | **Qualified type names в аннотациях** `Перем P: A.Point` | ✅ Реализовано: `A.Point` в `ResolveTypeRef` и `ProjectSymbolTable.Build.Resolve` резолвится через `ResolveQualified`. Работает в параметрах, возвратах, полях Record, union-альтернативах. `ЭтоТипЗнч(X, A.Point)` — P3-10. |
 
 ### P2 — после beta
 

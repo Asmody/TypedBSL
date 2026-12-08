@@ -67,6 +67,7 @@
 | Платформенные методы объектов (`Массив.Добавить`) не типизированы | ✅ | P2-7 |
 | Платформенные функции — только ~70, без bilingual | ✅ | P3-9, PR в JSON |
 | Records не наследуются от Records | ❌ | не планируется |
+| `ЭтоТипЗнч(X, A.Point)` — qualified identifier в guard не сужает | ✅ | Второй аргумент парсится как `MemberAccessExprAst`, `MatchTypeGuard` требует `IdentifierExprAst`. Workaround: `ЭтоТипЗнч(X, Point)` + `#Использовать "A"` (разрешается через `ResolveUnqualified`). Отдельная задача P3-10. |
 
 ### Ограничения компиляции
 

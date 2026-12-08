@@ -119,6 +119,16 @@ public sealed class ProjectSymbolTable
                         named.TypeArgsOrEmpty[0], currentModule, usings, typeVars));
                 }
 
+                // P1-5: квалифицированное имя A.Point — прямой lookup в
+                // recordsByQualified (ключи вида "A.Point"). Без этого
+                // "A.Point" уходит в unqualified-поиск и не находится.
+                if (named.Name.Parts.Count >= 2)
+                {
+                    var qualifiedName = named.Name.ToString();
+                    if (recordsByQualified.TryGetValue(qualifiedName, out var qualified))
+                        return qualified;
+                }
+
                 // Локальный record
                 if (recordsByQualified.TryGetValue($"{currentModule}.{name}", out var local))
                     return local;
@@ -161,11 +171,9 @@ public sealed class ProjectSymbolTable
         // ─── Проход 2b: методы (поля уже полные) ───
         //
         // В этом проходе `Resolve(Employee, ...)` возвращает RecordType с ПОЛНЫМИ
-        // полями (pass 2a), но БЕЗ методов (этого же record'а). Для return type
-        // метода `WithRaise(): Employee` это корректно: результат `WithRaise`
-        // содержит все поля, а методы на нём всё равно нужны только при явном
-        // `result.Method()` — редкий self-recursive сценарий, задокументирован
-        // в бэклоге как ограничение.
+        // полями (pass 2a), но БЕЗ методов этого же record'а — методы ещё не
+        // построены. Return type `WithRaise(): Employee` указывает на «Employee
+        // без методов», что ломает self-recursive цепочки. Проход 2c исправляет.
 
         foreach (var m in context.Modules)
         {
@@ -191,6 +199,45 @@ public sealed class ProjectSymbolTable
 
                 var existing = recordsByQualified[qualified];
                 recordsByQualified[qualified] = existing with { Methods = methods };
+            }
+        }
+
+        // ─── Проход 2c: fixpoint для self-recursive return types ───
+        //
+        // `A.WithRaise(): A` в проходе 2b резолвится в RecordType(A, fields, methods),
+        // но return type указывает на A, построенный в 2a (без методов). После 2b
+        // `recordsByQualified[A].WithRaise.Return = A_2a` (no methods on it).
+        // Каждая итерация 2c пересобирает методы с текущим `recordsByQualified`:
+        // M1.WithRaise.Return = M0, M2.WithRaise.Return = M1, ...
+        // Для цепочки глубины D нужно M_D. `totalRecords + 1` итераций покрывают
+        // любую конечную цепочку взаимной рекурсии.
+        var totalRecords = context.Modules.Sum(m => m.Ast.RecordsOrEmpty.Count);
+        for (var iter = 0; iter < totalRecords + 1; iter++)
+        {
+            foreach (var m in context.Modules)
+            {
+                foreach (var r in m.Ast.RecordsOrEmpty)
+                {
+                    if (!r.IsExport) continue;
+                    var qualified = $"{m.Name}.{r.Name}";
+                    var existing = recordsByQualified[qualified];
+                    var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+                    if (r.Methods is not null)
+                    {
+                        foreach (var md in r.Methods)
+                        {
+                            if (existing.Methods?.ContainsKey(md.Name) != true) continue;
+                            var paramTypes = md.Params
+                                .Select(p => Resolve(p.Type, m.Name, m.Usings, null))
+                                .ToArray();
+                            var returnType = md.ReturnType is null
+                                ? BslType.Undefined
+                                : Resolve(md.ReturnType, m.Name, m.Usings, null);
+                            methods[md.Name] = new FunctionType(paramTypes, returnType);
+                        }
+                    }
+                    recordsByQualified[qualified] = existing with { Methods = methods };
+                }
             }
         }
 

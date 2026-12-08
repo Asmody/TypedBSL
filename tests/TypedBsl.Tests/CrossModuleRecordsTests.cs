@@ -211,4 +211,125 @@ public class CrossModuleRecordsTests
         Assert.Contains("__typedbsl_record_Point(1)", code);
         Assert.DoesNotContain("B.__typedbsl_record_Point", code);
     }
+
+    // ───────────── P1-5: qualified type names ─────────────
+
+    [Fact]
+    public void Qualified_Type_Annotation_Resolves_To_RecordType()
+    {
+        var ctx = MakeProject(new[]
+        {
+            ("A", "Record Point(X: Число, Y: Число) Экспорт;", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            Функция Тест(P: A.Point): Число
+                Возврат P.X;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Empty(AnalyzeModule(ctx, "B"));
+    }
+
+    [Fact]
+    public void Qualified_Type_Annotation_Wrong_Field_Is_Error()
+    {
+        // Ключевой тест: если P: A.Point → RecordType, то P.NonExistent даёт ошибку.
+        // Если P: A.Point → NamedType("A.Point"), то P.NonExistent → Unknown, ошибки нет.
+        var ctx = MakeProject(new[]
+        {
+            ("A", "Record Point(X: Число, Y: Число) Экспорт;", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            Функция Тест(P: A.Point): Число
+                Возврат P.NonExistent;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Contains(AnalyzeModule(ctx, "B"), d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("NonExistent"));
+    }
+
+    [Fact]
+    public void Qualified_Type_Annotation_In_Union()
+    {
+        // Cross-module union — самая ценная комбинация.
+        var ctx = MakeProject(new[]
+        {
+            ("A", "Record Point(X: Число) Экспорт;", Array.Empty<string>()),
+            ("C", "Record Circle(R: Число) Экспорт;", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            #Использовать "C"
+            Функция Описать(S: A.Point | C.Circle): Строка
+                Если ЭтоТипЗнч(S, Point) Тогда
+                    Возврат "Точка " + S.X;
+                Иначе
+                    Возврат "Круг " + S.R;
+                КонецЕсли;
+            КонецФункции
+            """, new[] { "A", "C" }),
+        });
+
+        Assert.Empty(AnalyzeModule(ctx, "B"));
+    }
+
+    // ───────────── P1-3: self-recursive методы ─────────────
+
+    [Fact]
+    public void SelfRecursive_Method_Chain_Works()
+    {
+        // A.M().M() — второй .M() требует, чтобы return type первого M()
+        // содержал методы A. Проверяем.
+        var ctx = MakeProject(new[]
+        {
+            ("B", """
+            Record A(X: Число) Экспорт {
+                Функция WithRaise(): A
+                    Возврат this;
+                КонецФункции
+
+                Функция Value(): Число
+                    Возврат this.X;
+                КонецФункции
+            }
+
+            Функция Тест(): Число
+                A1 = Новый A(5);
+                Возврат A1.WithRaise().Value();
+            КонецФункции
+            """, Array.Empty<string>()),
+        });
+
+        Assert.Empty(AnalyzeModule(ctx, "B"));
+    }
+
+    // ───────────── P1-4: cross-module Record в поле Record ─────────────
+
+    [Fact]
+    public void CrossModule_Record_As_Field_Type_Resolves()
+    {
+        // Record Container(Inner: Point) в B, Point — из A.
+        // Если поле резолвится в RecordType(A.Point), то Container.Inner.X — валидно.
+        // Если в NamedType("Point") — Container.Inner.X → Unknown, ошибки нет (не различит).
+        // Ключевой тест: Container.Inner.NonExistent должен дать ошибку.
+        var ctx = MakeProject(new[]
+        {
+            ("A", "Record Point(X: Число) Экспорт;", Array.Empty<string>()),
+            ("B", """
+            #Использовать "A"
+            Record Container(Inner: Point) Экспорт
+
+            Функция Тест(C: Container): Число
+                Возврат C.Inner.NonExistent;
+            КонецФункции
+            """, new[] { "A" }),
+        });
+
+        Assert.Contains(AnalyzeModule(ctx, "B"), d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("NonExistent"));
+    }
 }
