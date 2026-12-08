@@ -28,11 +28,12 @@
 | P2-2f | **Nested patterns** | `Когда Ok(Point p) => ...` — паттерн внутри паттерна. |
 | P2-2x | **Reachability literals** | Два `Когда 0` — второй недостижим. Сейчас не диагностируется (только type-patterns). |
 | P2-2y | **Platform-types в patterns** | `Когда Запрос => ...` для `X: Запрос \| Массив`. Требует `ТипЗнч(X) = Тип("Запрос")` в desugar. |
-| P2-3 | **`Соответствие<K, V>`** + overload интринсиков | Стандартный контейнер |
+| P2-3 | **`Соответствие<K, V>`** | ✅ Реализовано: `MapType(Key, Value)`, парсинг `Соответствие<K, V>`, совместимость (ковариантность), `Для Каждого Пара` → `{Ключ: K, Значение: V}`, платформенные методы через реестр (`.Количество()`, `.Вставить()`, `.Получить()` → `Любое`). |
+| P2-3b | **Intrinsic'и на `MapType`** | `.Преобразовать(pair => ...)`, `.Фильтр(...)`, `.Свернуть(...)` на `Соответствие<K, V>`. Сейчас — только через `Для Каждого` + аккумулирование в Array. Отдельная задача. |
 | P2-4 | **Client-context record methods** | Fixpoint по контекстам, per-context helpers |
 | P2-5 | **Cross-module field-functions** | `H.F(args)` где H из другого модуля |
 | P2-6 | **Spread сохраняет nominal identity** | `{...p, Z: 3}` где `p: Record` — компилятор теряет nominal |
-| P2-7 | **Методы платформенных объектов** (`Массив.Добавить`) | Требует справочник типов |
+| P2-7 | **Методы платформенных объектов с generics** | `PlatformTypeRegistry` с parameterized-сигнатурами: `M.Получить(k): V` на `Соответствие<K, V>`, `A.Получить(i): T` на `Массив<T>`, `.Добавить(x: T)`. Требует расширения JSON-формата (`"params": ["K"], "return": "V"`) и `TypeOfCall` с `TypeVar`-unification. |
 | P2-8 | **`ТаблицаЗначений` + overload** | Аналогично `Соответствие` |
 | P2-9 | **`Alias` (structural + functional)** | Отложен — `Record` покрывает, Alias нужен только для `(Структура) => Массив<Строка>` |
 | P2-10 | **`Record` с generic-полями** | `Record Pair<T>(First: T, Second: T)` |
@@ -54,6 +55,7 @@
 | P3-12 | **Alias generic** `Alias Pair<T>` | Только после unions |
 | P3-13 | **`TypeOfTernary` возвращает union** | `?(cond, 5, "hi")` → `Union([Number, String])`. Сейчас возвращает `Unknown` (permissive). Имеет смысл только вместе с narrowing (P2-1a): без narrowing union из ternary фактически хуже `Unknown`. |
 | P3-14 | **Синтаксический сахар `T?`** | `T?` → `Union([T, Undefined])` в `AstBuilder`. Без изменений в семантике. |
+| P3-15 | **`Неопределено` / `Null` как имя типа** | Расширить `qualifiedName` до `typeNamePart (DOT typeNamePart)*` где `typeNamePart : IDENTIFIER \| UNDEFINED \| NULL`. Требует регенерации `VisitQualifiedName` в `AstBuilder` (сейчас `qn.IDENTIFIER()` возвращает массив) и синхронизации `ProjectSymbolTable.Build.Resolve`. Разблокирует `T \| Неопределено`, `X: Неопределено` в аннотациях. |
 
 ### P4 — долги и housekeeping
 
@@ -70,6 +72,12 @@
 | P4-9 | **`Новый Массив` + `Добавить(X)` → `ArrayType(X)`** — flow analysis | Сейчас `NamedType("Массив")` |
 | P4-10 | **Валидация `platform-functions.json` в CI** | Тест на каждое `return`/`params` |
 | P4-11 | **Список зарезервированных слов** в README | `Raise`, `Function`, `If`, ... — для пользователей |
+| P4-12 | **Multiline-строки в отдельный lexer mode** | `STRINGSTART` → `pushMode(MULTILINE_MODE)`, `STRINGTAIL` → `popMode`. Внутри режима — `STRINGPART`/`STRINGTAIL` без предиката `atLineStart`. Вне режима — `\|` всегда `BAR`. Устранит ограничение union-через-перенос. Потребует синхронизации с preprocessor-правилами (они сейчас работают в default mode и участвуют в `multilineString` парсера). |
+| P4-13 | **Системная дедупликация диагностик** | `SemanticAnalyzer` может выдавать одинаковые `(Span, Message)` дважды: `ResolveTypeRef` для params вызывается из `CollectModuleDeclarations` и `CheckFunction`, плюс рекурсивно из `UnionTypeRef`/`ArrayType`/`FunctionTypeRef`. Сейчас точечные дедупы через `.Any()` — костыль. Унифицировать: либо в `Analyze` в конце фильтровать по `(Span, Message)`, либо на уровне `Diagnostic`-коллектора. Связано с P4-3 (унификация `ResolveTypeRef`). |
+| P4-14 | **Линтер-правила** | Компилятор проверяет soundness, не осмысленность. `Перем X: Неопределено;` / `Переменная: Null` / `Функция F(): Неопределено` — валидны, но бессмысленны. Вынести в отдельный `--lint`-режим с набором правил (по образцу ESLint/Clippy). Не блокер, но улучшает UX для новых пользователей. |
+| P4-15 | **`ControlCommentApplyPass` отсутствует в `ProjectPipeline.ProcessModule`** | Расхождение с `CreateDefault`: control comments (`//@...`) не применяются в multi-module компиляции. Проверить намеренность; если баг — синхронизировать списки pass'ов (или унифицировать их — см. P4-16). |
+| P4-16 | **Унификация списков pass'ов** | `CreateDefault`, `CreateWithRecheck`, `ProjectPipeline.ProcessModule` — три списка, легко расходятся. Вынести в `static IAstPass[] BuildDefaultPasses(...)` и `BuildProjectPasses(...)`; `CreateWithRecheck` = `BuildDefaultPasses().Append(SemanticRecheckPass)`. |
+| P4-17 | **Валидация итерируемости в `Для Каждого`** | Сейчас `Для Каждого X Из 5` → `X: Unknown`, без диагностики. В 1С — runtime error. Ловить на compile time: определить iterable-типы (`ArrayType`, `MapType`, `NamedType("Структура")`, `NamedType("ТаблицаЗначений")`, коллекции объектов), для не-iterable (`PrimitiveType`, `FunctionType`) — `Error`. Edge cases: `RecordType` (runtime итерируется, но элементы не typed), `NamedType` неизвестных платформенных типов, `TypeVarType`. Требует списка iterable-типов (возможно — расширить `platform-types.json`). |
 
 ### P5 — финальная цепочка
 

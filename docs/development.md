@@ -113,3 +113,23 @@ bind → дополнительный `V = R` в body). Temp-переменны�
 — `RecordResolvePass` их **не увидит**. Pass обязан резолвить qualified name
 сам, через `ProjectContext.Symbols.ResolveUnqualified(...)` + `.Name`
 (без `ToString()`, который включает `{fields}`).
+
+## Порядок правил в `TypeCompat.IsCompatible`
+
+Порядок важен и неочевиден:
+
+1. `Unknown` — шорткат `true` (в любой позиции)
+2. `target == value` — record equality
+3. **`TypeVar` unwrap** — если `value` имеет bound, `IsCompatible(target, bound)`
+4. **Union-правила** — value-strict (`All`), target-permissive (`Any`)
+5. **`TypeVar` guard** — `target is TypeVarType || value is TypeVarType → false`
+6. Function / Array / Map / Record / Struct
+
+**Почему union до TypeVar-guard:** `IsCompatible(T | Undefined, T)` — это
+`Возврат X` из `F<T>(): T | Undefined`, где `X: T`. TypeVar-guard до union
+вернул бы `false` (TypeVar в value), но `T` покрыт альтернативой `T`. Правильный
+ответ — `true`. TypeVar-guard остаётся после union, чтобы ловить `IsCompatible(T, X)`
+(target TypeVar) — там union-правила не срабатывают (не union), и guard нужен.
+
+**Не сдвигать union-правила выше TypeVar-unwrap** — сломается `IsCompatible(A, T: A)`.
+**Не сдвигать ниже TypeVar-guard** — сломается `F<T>(): T | U`.
