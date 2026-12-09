@@ -1,0 +1,110 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "TypedBSL",
+  "scopeName": "source.typedbsl",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#dates" },
+    { "include": "#numbers" },
+    { "include": "#keywords-typedbsl" },
+    { "include": "#keywords-control" },
+    { "include": "#types-builtin" },
+    { "include": "#functions-builtin" },
+    { "include": "#operators" },
+    { "include": "#identifiers" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.typedbsl",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.multiline.typedbsl",
+          "begin": "\"",
+          "end": "\"(?!\")",
+          "patterns": [
+            { "name": "constant.character.escape.typedbsl", "match": "\"\"" },
+            { "name": "punctuation.definition.string.continuation.typedbsl", "match": "^\\s*\\|" }
+          ]
+        }
+      ]
+    },
+    "dates": {
+      "patterns": [
+        {
+          "name": "string.quoted.single.date.typedbsl",
+          "match": "'[^'\\n]*'"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.typedbsl", "match": "\\b0[xX][0-9a-fA-F]+\\b" },
+        { "name": "constant.numeric.float.typedbsl", "match": "\\b\\d+\\.\\d*\\b" },
+        { "name": "constant.numeric.integer.typedbsl", "match": "\\b\\d+\\b" }
+      ]
+    },
+    "keywords-typedbsl": {
+      "patterns": [
+        {
+          "name": "keyword.control.typedbsl",
+          "match": "(?i)\\b(Record|Выбор|Когда|КонецВыбора)\\b"
+        }
+      ]
+    },
+    "keywords-control": {
+      "patterns": [
+        {
+          "name": "keyword.control.typedbsl",
+          "match": "(?i)\\b(Процедура|Функция|КонецПроцедуры|КонецФункции|Если|Тогда|ИначеЕсли|Иначе|КонецЕсли|Пока|Цикл|КонецЦикла|Для|По|Каждого|Из|Возврат|Перем|Новый|Прервать|Продолжить|Попытка|Исключение|КонецПопытки|ВызватьИсключение|Перейти|Выполнить|ДобавитьОбработчик|УдалитьОбработчик|Асинх|Ждать|Экспорт|Знач|Procedure|Function|EndProcedure|EndFunction|If|Then|ElsIf|Else|EndIf|While|Do|EndDo|For|To|Each|In|Return|Var|New|Break|Continue|Try|Except|EndTry|Raise|Goto|Execute|AddHandler|RemoveHandler|Async|Await|Export|Val)\\b"
+        },
+        {
+          "name": "keyword.operator.typedbsl",
+          "match": "(?i)\\b(И|Или|Не|And|Or|Not)\\b"
+        },
+        {
+          "name": "constant.language.typedbsl",
+          "match": "(?i)\\b(Истина|Ложь|Неопределено|Null|True|False|Undefined)\\b"
+        }
+      ]
+    },
+    "types-builtin": {
+      "patterns": [
+        {
+          "name": "support.type.typedbsl",
+          "match": "(?i)\\b(Число|Строка|Булево|Дата|Неопределено|Null|Массив|Структура|Соответствие|Запрос|РезультатЗапроса|ТаблицаЗначений|ВыборкаИзРезультатаЗапроса|СтрокаТаблицыЗначений|ВыборкаИзТаблицыЗначений|Number|String|Boolean|Date)\\b"
+        }
+      ]
+    },
+    "functions-builtin": {
+      "patterns": [
+        {
+          "name": "support.function.typedbsl",
+          "match": "(?i)\\b(Сообщить|ТипЗнч|Тип|ЭтоТипЗнч|ИмяТипа|СтрШаблон|СтрДлина|СтрЗаменить|СтрНайти|Год|Месяц|День|Час|Минута|Секунда|ТекущаяДата|Формат|СокрЛП|Нрег|Врег|Символ|КодСимвола)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.arrow.typedbsl", "match": "=>" },
+        { "name": "keyword.operator.comparison.typedbsl", "match": "<>|<=|>=|=|<|>" },
+        { "name": "keyword.operator.arithmetic.typedbsl", "match": "\\+|-|\\*|/|%" }
+      ]
+    },
+    "identifiers": {
+      "patterns": [
+        {
+          "name": "variable.other.typedbsl",
+          "match": "[a-zA-Zа-яА-ЯёЁ_][a-zA-Zа-яА-ЯёЁ0-9_]*"
+        }
+      ]
+    }
+  }
+}

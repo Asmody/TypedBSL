@@ -1,0 +1,42 @@
+{
+  "name": "typedbsl",
+  "displayName": "TypedBSL",
+  "description": "TypedBSL language support: hover, completion, diagnostics",
+  "version": "0.1.0",
+  "publisher": "typedbsl",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": ["Programming Languages"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "typedbsl",
+        "aliases": ["TypedBSL", "typedbsl"],
+        "extensions": [".tbsl"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "typedbsl",
+        "scopeName": "source.typedbsl",
+        "path": "./syntaxes/typedbsl.tmLanguage.json"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.75.0",
+    "typescript": "^5.4.0"
+  }
+}
