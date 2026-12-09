@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Compilation.Project;
 using TypedBsl.Compiler.Semantics;
 using TypedBsl.Compiler.Semantics.Query;
 
@@ -13,17 +14,21 @@ public sealed class AnalysisCache
 
     private readonly ConcurrentDictionary<Uri, Entry> _cache = new();
 
-    public TypeInfoProvider? GetOrCreate(Uri uri, DocumentStore.Entry doc)
+    public TypeInfoProvider? GetOrCreate(
+        Uri uri, DocumentStore.Entry doc, ProjectContext? project)
     {
         if (_cache.TryGetValue(uri, out var existing) && existing.Version == doc.Version)
             return existing.Provider;
 
-        if (doc.Ast is null) return null;  // parse error — нет AST
+        if (doc.Ast is null) return null;
 
-        var provider = new TypeInfoProvider(doc.Ast);
+        var provider = new TypeInfoProvider(doc.Ast, project: project);
         _cache[uri] = new Entry(doc.Version, provider);
         return provider;
     }
 
     public void Invalidate(Uri uri) => _cache.TryRemove(uri, out _);
+
+    /// <summary>Сбросить весь кэш (didSave — ProjectContext мог измениться).</summary>
+    public void InvalidateAll() => _cache.Clear();
 }

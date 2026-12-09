@@ -21,16 +21,19 @@ public sealed class TextDocumentSyncHandler : TextDocumentSyncHandlerBase
     private readonly DocumentStore _store;
     private readonly AnalysisCache _cache;
     private readonly DiagnosticsHandler _diagnostics;
+    private readonly ProjectLoader _loader;
 
     private static readonly TextDocumentSelector TbslSelector =
         TextDocumentSelector.ForPattern("**/*.tbsl");
 
     public TextDocumentSyncHandler(
-        DocumentStore store, AnalysisCache cache, DiagnosticsHandler diagnostics)
+        DocumentStore store, AnalysisCache cache, DiagnosticsHandler diagnostics,
+        ProjectLoader loader)
     {
         _store = store;
         _cache = cache;
         _diagnostics = diagnostics;
+        _loader = loader;
     }
 
     /// <summary>Full sync: на каждый didChange клиент присылает весь текст.
@@ -40,7 +43,8 @@ public sealed class TextDocumentSyncHandler : TextDocumentSyncHandlerBase
     public override Task<Unit> Handle(DidOpenTextDocumentParams request, CancellationToken token)
     {
         var uri = request.TextDocument.Uri.ToUri();
-        _store.Set(uri, request.TextDocument.Version ?? 0, request.TextDocument.Text);
+        var name = _loader.GetModuleName(uri);
+        _store.Set(uri, request.TextDocument.Version ?? 0, request.TextDocument.Text, name);
         _cache.Invalidate(uri);
         _diagnostics.Schedule(uri);
         return Unit.Task;
@@ -51,7 +55,8 @@ public sealed class TextDocumentSyncHandler : TextDocumentSyncHandlerBase
         var uri = request.TextDocument.Uri.ToUri();
         var last = request.ContentChanges.LastOrDefault();
         if (last is null) return Unit.Task;
-        _store.Set(uri, request.TextDocument.Version ?? 0, last.Text);
+        var name = _loader.GetModuleName(uri);
+        _store.Set(uri, request.TextDocument.Version ?? 0, last.Text, name);
         _cache.Invalidate(uri);
         _diagnostics.Schedule(uri);
         return Unit.Task;
@@ -59,8 +64,13 @@ public sealed class TextDocumentSyncHandler : TextDocumentSyncHandlerBase
 
     public override Task<Unit> Handle(DidSaveTextDocumentParams request, CancellationToken token)
     {
-        // MVP: save не триггерит дополнительную работу.
-        // В D.5 — пересчёт ProjectContext (multi-module) на save.
+        var uri = request.TextDocument.Uri.ToUri();
+        // На save — пересобрать ProjectContext (диск изменился) и
+        // переопубликовать diagnostics для всех открытых (cross-module
+        // зависимости могли сломаться/починиться).
+        _loader.Rebuild(uri);
+        _cache.InvalidateAll();
+        _diagnostics.ScheduleAll();
         return Unit.Task;
     }
 

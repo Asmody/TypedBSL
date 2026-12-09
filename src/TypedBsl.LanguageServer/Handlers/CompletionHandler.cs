@@ -21,14 +21,16 @@ public sealed class CompletionHandler : CompletionHandlerBase
 {
     private readonly DocumentStore _store;
     private readonly AnalysisCache _cache;
+    private readonly ProjectLoader _loader;
 
     private static readonly TextDocumentSelector TbslSelector =
         TextDocumentSelector.ForPattern("**/*.tbsl");
 
-    public CompletionHandler(DocumentStore store, AnalysisCache cache)
+    public CompletionHandler(DocumentStore store, AnalysisCache cache, ProjectLoader loader)
     {
         _store = store;
         _cache = cache;
+        _loader = loader;
     }
 
     public override Task<CompletionList> Handle(
@@ -38,7 +40,7 @@ public sealed class CompletionHandler : CompletionHandlerBase
         var doc = _store.Get(uri);
         if (doc?.Ast is null) return Task.FromResult(Empty());
 
-        var provider = _cache.GetOrCreate(uri, doc);
+        var provider = _cache.GetOrCreate(uri, doc, _loader.GetProject(uri));
         if (provider is null) return Task.FromResult(Empty());
 
         // LSP: 0-based. Наш Span: Line 1-based, Column 0-based.

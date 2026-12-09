@@ -95,11 +95,16 @@ public static class AstQuery
         // ─── declarations ───
         ModuleAst m => m.Variables.Cast<AstNode>()
             .Concat(m.Declarations)
+            .Concat(m.RecordsOrEmpty)
             .Concat(new AstNode[] { m.TopLevelStatements }),
 
         FuncDeclAst f => f.Params.Cast<AstNode>()
             .Concat(f.LocalVars)
+            .Concat(f.PreprocessorsOrEmpty)
             .Concat(new AstNode[] { f.Body }),
+
+        RecordDeclAst rd => rd.Fields.Cast<AstNode>()
+            .Concat(rd.Methods ?? (IReadOnlyList<FuncDeclAst>)Array.Empty<FuncDeclAst>()),
 
         ParamAst p => p.DefaultValue is null
             ? Array.Empty<AstNode>()

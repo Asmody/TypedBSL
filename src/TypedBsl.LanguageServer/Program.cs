@@ -17,12 +17,13 @@ var server = await LanguageServer.From(options =>
         {
             services.AddSingleton<DocumentStore>();
             services.AddSingleton<AnalysisCache>();
-            services.AddSingleton<ProjectLoader>(_ => new ProjectLoader(null));
+            services.AddSingleton<ProjectLoader>();
             services.AddSingleton<DiagnosticsHandler>();
         })
         .WithHandler<TextDocumentSyncHandler>()
         .WithHandler<HoverHandler>()
-        .WithHandler<CompletionHandler>();
+        .WithHandler<CompletionHandler>()
+        .WithHandler<FoldingRangeHandler>();
 });
 
 await server.WaitForExit;

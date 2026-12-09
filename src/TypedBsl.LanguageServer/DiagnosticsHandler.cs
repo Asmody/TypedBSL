@@ -20,14 +20,17 @@ public sealed class DiagnosticsHandler : IDisposable
     private readonly DocumentStore _store;
     private readonly AnalysisCache _cache;
     private readonly ILanguageServerFacade _server;
+    private readonly ProjectLoader _loader;
     private readonly ConcurrentDictionary<Uri, CancellationTokenSource> _pending = new();
 
     public DiagnosticsHandler(
-        DocumentStore store, AnalysisCache cache, ILanguageServerFacade server)
+        DocumentStore store, AnalysisCache cache, ILanguageServerFacade server,
+        ProjectLoader loader)
     {
         _store = store;
         _cache = cache;
         _server = server;
+        _loader = loader;
     }
 
     public void Schedule(Uri uri)
@@ -40,6 +43,15 @@ public sealed class DiagnosticsHandler : IDisposable
         }
         _pending[uri] = newCts;
         _ = RunAfterDebounceAsync(uri, newCts.Token);
+    }
+
+    /// <summary>Переопубликовать diagnostics для всех открытых документов.
+    /// Вызывается на didSave — ProjectContext мог измениться, cross-module
+    /// диагностики у всех модулей могли поменяться.</summary>
+    public void ScheduleAll()
+    {
+        foreach (var uri in _store.AllUris())
+            Schedule(uri);
     }
 
     private async Task RunAfterDebounceAsync(Uri uri, CancellationToken ct)
@@ -75,7 +87,7 @@ public sealed class DiagnosticsHandler : IDisposable
         }
         else
         {
-            var provider = _cache.GetOrCreate(uri, doc);
+            var provider = _cache.GetOrCreate(uri, doc, _loader.GetProject(uri));
             if (provider is not null) diagnostics.AddRange(provider.Diagnostics);
         }
 

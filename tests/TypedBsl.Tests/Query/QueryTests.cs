@@ -624,4 +624,167 @@ public class QueryTests
             if (FindFirst<T>(child, predicate) is { } found) return found;
         return null;
     }
+
+    // ───────────── Folding ─────────────
+
+    [Fact]
+    public void FoldingRegions_Simple()
+    {
+        var ast = Parse("""
+        #Область Функции
+
+        Функция A()
+            Возврат 1;
+        КонецФункции
+
+        #КонецОбласти
+        """);
+        var ranges = FoldingRanges.Compute(ast);
+        Assert.Equal(2, ranges.Count);  // #Область + функция A
+        var region = Assert.Single(ranges, r => r.Kind == FoldKind.Region);
+        Assert.Equal(1, region.StartLine);
+        Assert.Equal(7, region.EndLine);
+        var func = Assert.Single(ranges, r => r.Kind is null);
+        Assert.Equal(3, func.StartLine);   // Функция A
+        Assert.Equal(5, func.EndLine);     // КонецФункции
+    }
+
+    [Fact]
+    public void FoldingRegions_Nested()
+    {
+        var ast = Parse("""
+        #Область Внешняя
+        #Область Внутренняя
+        Функция A()
+            Возврат 1;
+        КонецФункции
+        #КонецОбласти
+        #КонецОбласти
+        """);
+        var ranges = FoldingRanges.Compute(ast);
+        // 2 области + функция A.
+        Assert.Equal(3, ranges.Count);
+        Assert.Contains(ranges, r => r.StartLine == 2 && r.EndLine == 6);
+        Assert.Contains(ranges, r => r.StartLine == 1 && r.EndLine == 7);
+        Assert.Contains(ranges, r => r.StartLine == 3 && r.EndLine == 5);
+    }
+
+    [Fact]
+    public void FoldingRegions_NoFolds_When_Unbalanced()
+    {
+        var ast = Parse("""
+        #Область БезКонца
+        Функция A()
+            Возврат 1;
+        КонецФункции
+        """);
+        // #Область без #КонецОбласти — не fold; функция A — fold.
+        var ranges = FoldingRanges.Compute(ast);
+        Assert.Single(ranges);
+        Assert.Equal(2, ranges[0].StartLine);   // Функция A
+        Assert.Equal(4, ranges[0].EndLine);     // КонецФункции
+    }
+
+    [Fact]
+    public void FoldingRegions_Skipped_When_OnlyEndMarker()
+    {
+        // #КонецОбласти без #Область — игнорируется (битый код, но не падаем).
+        var ast = Parse("""
+        #КонецОбласти
+        """);
+        Assert.Empty(FoldingRanges.Compute(ast));
+    }
+
+    [Fact]
+    public void FoldingRegions_Inside_Function()
+    {
+        // #Область внутри функции — тоже сворачивается (в 1С допустимо).
+        var ast = Parse("""
+        Функция A()
+            #Область Тело
+            X = 1;
+            #КонецОбласти
+        КонецФункции
+        """);
+        var ranges = FoldingRanges.Compute(ast);
+        Assert.Equal(2, ranges.Count);  // функция A + #Область внутри
+        var region = Assert.Single(ranges, r => r.Kind == FoldKind.Region);
+        Assert.Equal(2, region.StartLine);
+        Assert.Equal(4, region.EndLine);
+        var func = Assert.Single(ranges, r => r.Kind is null);
+        Assert.Equal(1, func.StartLine);
+        Assert.Equal(5, func.EndLine);
+    }
+
+    [Fact]
+    public void FoldingFunctions_Simple()
+    {
+        var ast = Parse("""
+        Функция A()
+            Возврат 1;
+        КонецФункции
+
+        Функция B()
+            Возврат 2;
+        КонецФункции
+        """);
+        var ranges = FoldingRanges.Compute(ast);
+        Assert.Equal(2, ranges.Count);
+        Assert.Contains(ranges, r => r.StartLine == 1 && r.EndLine == 3);
+        Assert.Contains(ranges, r => r.StartLine == 5 && r.EndLine == 7);
+    }
+
+    [Fact]
+    public void FoldingRecord_WithMethods()
+    {
+        var ast = Parse("""
+        Record Point(X: Число, Y: Число) Экспорт {
+            Функция Length(): Число
+                Возврат 1;
+            КонецФункции
+
+            Функция Sum(): Число
+                Возврат this.X + this.Y;
+            КонецФункции
+        }
+        """);
+        var ranges = FoldingRanges.Compute(ast);
+        // Record целиком + 2 метода.
+        Assert.Equal(3, ranges.Count);
+        Assert.Contains(ranges, r => r.StartLine == 1 && r.EndLine == 9);   // Record
+        Assert.Contains(ranges, r => r.StartLine == 2 && r.EndLine == 4);   // Length
+        Assert.Contains(ranges, r => r.StartLine == 6 && r.EndLine == 8);   // Sum
+    }
+
+    [Fact]
+    public void FoldingBlockLambda()
+    {
+        var ast = Parse("""
+        Функция F()
+            Numbers.ДляКаждого(x => {
+                Y: Число = x * 2;
+                Сообщить(Y);
+            });
+        КонецФункции
+        """);
+        var ranges = FoldingRanges.Compute(ast);
+        // Функция F (до КонецФункции включительно) + block-lambda.
+        Assert.Equal(2, ranges.Count);
+        Assert.Contains(ranges, r => r.StartLine == 1 && r.EndLine == 6);   // F
+        Assert.Contains(ranges, r => r.StartLine == 2 && r.EndLine == 5);   // lambda
+    }
+
+    [Fact]
+    public void FoldingExpressionLambda_NotFolded()
+    {
+        var ast = Parse("""
+        Функция F()
+            Numbers.Преобразовать(x => x * 2);
+        КонецФункции
+        """);
+        var ranges = FoldingRanges.Compute(ast);
+        // Только функция F, лямбда single-line — не fold.
+        Assert.Single(ranges);
+        Assert.Equal(1, ranges[0].StartLine);
+    }
 }

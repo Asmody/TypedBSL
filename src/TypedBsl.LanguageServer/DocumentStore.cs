@@ -14,15 +14,22 @@ public sealed class DocumentStore
 
     public Entry? Get(Uri uri) => _docs.TryGetValue(uri, out var e) ? e : null;
 
-    public Entry Set(Uri uri, int version, string source)
+    public Entry Set(Uri uri, int version, string source, string? moduleName)
     {
         ModuleAst? ast = null;
         if (new BslParserService().Parse(source) is { Success: true, Tree: { } tree })
+        {
             ast = new AstBuilder().Build(tree);
+            if (!string.IsNullOrEmpty(moduleName))
+                ast = ast with { ModuleName = moduleName };
+        }
         var entry = new Entry(version, source, ast);
         _docs[uri] = entry;
         return entry;
     }
+
+    /// <summary>Все открытые URI (для ScheduleAll на didSave).</summary>
+    public IReadOnlyCollection<Uri> AllUris() => _docs.Keys.ToList();
 
     public void Remove(Uri uri) => _docs.TryRemove(uri, out _);
 }

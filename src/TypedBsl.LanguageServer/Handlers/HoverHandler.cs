@@ -12,14 +12,16 @@ public sealed class HoverHandler : HoverHandlerBase
 {
     private readonly DocumentStore _store;
     private readonly AnalysisCache _cache;
+    private readonly ProjectLoader _loader;
 
     private static readonly TextDocumentSelector TbslSelector =
         TextDocumentSelector.ForPattern("**/*.tbsl");
 
-    public HoverHandler(DocumentStore store, AnalysisCache cache)
+    public HoverHandler(DocumentStore store, AnalysisCache cache, ProjectLoader loader)
     {
         _store = store;
         _cache = cache;
+        _loader = loader;
     }
 
     public override Task<Hover?> Handle(HoverParams request, CancellationToken token)
@@ -28,7 +30,7 @@ public sealed class HoverHandler : HoverHandlerBase
         var doc = _store.Get(uri);
         if (doc?.Ast is null) return Task.FromResult<Hover?>(null);
 
-        var provider = _cache.GetOrCreate(uri, doc);
+        var provider = _cache.GetOrCreate(uri, doc, _loader.GetProject(uri));
         if (provider is null) return Task.FromResult<Hover?>(null);
 
         // LSP: 0-based. Наш Span: Line 1-based, Column 0-based.
