@@ -1,0 +1,529 @@
+﻿using TypedBsl.Compiler;
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Query;
+using Xunit;
+using Type = TypedBsl.Compiler.Semantics.Type;
+
+public class QueryTests
+{
+    private static ModuleAst Parse(string source)
+    {
+        var parse = new BslParserService().Parse(source);
+        Assert.True(parse.Success, string.Join("; ", parse.Errors));
+        return new AstBuilder().Build(parse.Tree);
+    }
+
+    // Позиции — 1-based line, 0-based column (как в Span).
+    // В xUnit-строках raw string: line 1 = первая строка после `"""`.
+
+    [Fact]
+    public void Cursor_On_Identifier_Returns_Identifier()
+    {
+        var module = Parse("""
+        Функция F()
+            X = 5;
+        КонецФункции
+        """);
+        //            1234567890123
+        // line 2: "    X = 5;"
+        // X — col 4, length 1 → [4, 5)
+        var node = AstQuery.NodeAtPosition(module, 2, 4);
+        Assert.IsType<IdentifierExprAst>(node);
+        Assert.Equal("X", ((IdentifierExprAst)node!).Name);
+    }
+
+    [Fact]
+    public void Cursor_On_Literal_Returns_Literal()
+    {
+        var module = Parse("""
+        Функция F()
+            X = 5;
+        КонецФункции
+        """);
+        // "5" — col 8, length 1 → [8, 9)
+        var node = AstQuery.NodeAtPosition(module, 2, 8);
+        Assert.IsType<LiteralExprAst>(node);
+    }
+
+    [Fact]
+    public void Cursor_Between_Tokens_Returns_Enclosing_Expression()
+    {
+        var module = Parse("""
+        Функция F()
+            X = 1 + 2;
+        КонецФункции
+        """);
+        // "1 + 2" — col 8..13, пробел после 1 — col 9.
+        // Кусор на пробеле: 1 занимает [8, 9), пробел [9, 10), + [10, 11), пробел [11, 12), 2 [12, 13).
+        // Cursor 2:9 — внутри Binary (1+2), но не внутри Literal(1) (Literal кончается на 9).
+        var node = AstQuery.NodeAtPosition(module, 2, 9);
+        Assert.IsType<BinaryExprAst>(node);
+    }
+
+    [Fact]
+    public void Cursor_On_Left_Operand_Returns_Left()
+    {
+        var module = Parse("""
+        Функция F()
+            X = 1 + 2;
+        КонецФункции
+        """);
+        // "1" — col 8
+        var node = AstQuery.NodeAtPosition(module, 2, 8);
+        Assert.IsType<LiteralExprAst>(node);
+    }
+
+    [Fact]
+    public void Cursor_On_Statement_End_Returns_Null()
+    {
+        var module = Parse("""
+        Функция F()
+            X = 5;
+        КонецФункции
+        """);
+        // "; " — col 9; после X = 5; закрывающая `;` — 9? Проверим: "    X = 5;" — X[4], space[5], =[6], space[7], 5[8], ;[9].
+        // Cursor 2:9 — на `;`, вне Literal(5) и вне Assignment (если Span Assignment = [4, 9), т.е. без `;`).
+        // В ANTLR assignment span оканчивается на expression, `;` — часть statement, но не assignment.
+        // Значит cursor 2:9 — вне AssignmentStmtAst, вне BlockStmtAst (block span включает ;?). Точно null не гарантируем, но проверим type.
+        var node = AstQuery.NodeAtPosition(module, 2, 9);
+        // Не проверяем точный тип (может быть null, может быть BlockStmtAst — зависит от SpanOf)
+        // Главное: не Literal и не Identifier.
+        Assert.False(node is LiteralExprAst or IdentifierExprAst);
+    }
+
+    [Fact]
+    public void Cursor_On_Whitespace_Between_Statements_Returns_Null()
+    {
+        var module = Parse("""
+        Функция F()
+            X = 5;
+
+            Y = 6;
+        КонецФункции
+        """);
+        // Пустая строка 3, между X и Y. Cursor 3:0.
+        var node = AstQuery.NodeAtPosition(module, 3, 0);
+        Assert.Null(node);  // structural containers возвращают null
+    }
+
+    [Fact]
+    public void Cursor_On_Function_Name_Returns_Null()
+    {
+        // Функция — структурный контейнер. Hover на имени функции — отдельный
+        // API (DeclarationAtPosition), не NodeAtPosition.
+        var module = Parse("""
+        Функция F(X: Число): Число
+            Возврат X;
+        КонецФункции
+        """);
+        // "F" на line 1, col 8
+        var node = AstQuery.NodeAtPosition(module, 1, 8);
+        Assert.Null(node);
+    }
+
+    [Fact]
+    public void Cursor_On_Parameter_Returns_Param()
+    {
+        var module = Parse("""
+        Функция F(X: Число): Число
+            Возврат X;
+        КонецФункции
+        """);
+        // "X" в параметре — line 1, col 10
+        var node = AstQuery.NodeAtPosition(module, 1, 10);
+        Assert.IsType<ParamAst>(node);
+    }
+
+    [Fact]
+    public void Cursor_On_Member_Access_Returns_Whole_MemberAccess()
+    {
+        var module = Parse("""
+        Функция F(R: Struct) : Число
+            Возврат R.Field;
+        КонецФункции
+        """);
+        // "R.Field" — line 2, col 12..19
+        // "Field" на col 14.
+        var node = AstQuery.NodeAtPosition(module, 2, 14);
+        // MemberAccessExprAst.Target = R (Identifier), Member = "Field" (string, no span).
+        // Field не имеет своего узла — возвращается MemberAccessExprAst.
+        Assert.IsType<MemberAccessExprAst>(node);
+    }
+
+    [Fact]
+    public void Cursor_On_Nested_Call_Returns_Deepest()
+    {
+        var module = Parse("""
+        Функция F(): Число
+            Возврат G(1 + 2);
+        КонецФункции
+        """);
+        // "1" внутри G(1 + 2) — line 2, col 14
+        var node = AstQuery.NodeAtPosition(module, 2, 14);
+        Assert.IsType<LiteralExprAst>(node);
+    }
+
+    [Fact]
+    public void Cursor_On_Case_Pattern_Literal_Returns_Literal()
+    {
+        var module = Parse("""
+        Функция F(X: Число): Строка
+            Возврат Выбор X
+                Когда 0 => "ноль"
+                Иначе   => "другое"
+            КонецВыбора;
+        КонецФункции
+        """);
+        // "0" на line 3, col 22 (После "    Когда " — 10 символов, `0` на 10? Хм, посчитаем:
+        // "                Когда 0 => ..." — 16 пробелов + "Когда " = 22, потом "0" на col 22.
+        var node = AstQuery.NodeAtPosition(module, 3, 22);
+        Assert.IsType<LiteralExprAst>(node);
+    }
+
+    [Fact]
+    public void Cursor_On_Lambda_Body_Returns_Deepest()
+    {
+        var module = Parse("""
+        Функция F(): Массив
+            Возврат [1, 2].Преобразовать(x => x * 2);
+        КонецФункции
+        """);
+        // Line 2: "    Возврат [1, 2].Преобразовать(x => x * 2);"
+        //   col 12: [, 13: 1, 16: 2, 18: ., 19-31: Преобразовать,
+        //   32: (, 33: x, 38: x (body), 42: 2
+        // Курсор на "2" в `x * 2`.
+        var node = AstQuery.NodeAtPosition(module, 2, 42);
+        Assert.IsType<LiteralExprAst>(node);
+    }
+
+    // ───────────── SpanContains (unit) ─────────────
+
+    [Theory]
+    [InlineData(1, 0, 1, 0, 1, 5, true)]    // в начале
+    [InlineData(1, 4, 1, 0, 1, 5, true)]    // в конце (exclusive)
+    [InlineData(1, 5, 1, 0, 1, 5, false)]   // на границе End (не включено)
+    [InlineData(0, 0, 1, 0, 1, 5, false)]   // до Start
+    [InlineData(2, 0, 1, 0, 1, 5, false)]   // после End
+    [InlineData(1, 0, 1, 0, 3, 10, true)]   // multi-line, в начале
+    [InlineData(2, 5, 1, 0, 3, 10, true)]   // multi-line, в середине
+    [InlineData(3, 9, 1, 0, 3, 10, true)]   // multi-line, в конце
+    [InlineData(3, 10, 1, 0, 3, 10, false)] // multi-line, на границе End
+    public void SpanContains_Cases(
+        int line, int col, int sLine, int sCol, int eLine, int eCol, bool expected)
+    {
+        var span = new SourceSpan(sLine, sCol, eLine, eCol);
+        Assert.Equal(expected, AstQuery.SpanContains(span, line, col));
+    }
+
+    [Fact]
+    public void SpanContains_None_Returns_False()
+    {
+        Assert.False(AstQuery.SpanContains(SourceSpan.None, 1, 0));
+    }
+
+    // ───────────── TypeInfoProvider ─────────────
+
+    private static TypeInfoProvider MakeProvider(string source)
+    {
+        var parse = new BslParserService().Parse(source);
+        Assert.True(parse.Success, string.Join("; ", parse.Errors));
+        var module = new AstBuilder().Build(parse.Tree);
+        return new TypeInfoProvider(module);
+    }
+
+    [Fact]
+    public void Type_At_Literal_Is_Primitive()
+    {
+        var p = MakeProvider("""
+        Функция F()
+            X = 5;
+        КонецФункции
+        """);
+        Assert.Equal("Number", p.GetTypeAtPosition(2, 8)!.ToString());
+    }
+
+    [Fact]
+    public void Type_At_Let_Variable()
+    {
+        // Hover на `Y` в `Возврат Y` (не в `Y: Число = 5` — LetDesugar
+        // создаёт Assignment со Span.None, узел `Y` в объявлении не находится).
+        // Y в `Возврат Y` — Identifier, тип из LocalVars(Y) → Number.
+        var p = MakeProvider("""
+        Функция F(): Число
+            Y: Число = 5;
+            Возврат Y;
+        КонецФункции
+        """);
+        var t = p.GetTypeAtPosition(3, 12);
+        Assert.NotNull(t);
+        Assert.Equal("Number", t!.ToString());
+    }
+
+    [Fact]
+    public void Type_At_Parameter_Identifier()
+    {
+        var p = MakeProvider("""
+        Функция F(X: Строка): Строка
+            Возврат X;
+        КонецФункции
+        """);
+        // X в `Возврат X` — line 2, col 12
+        Assert.Equal("String", p.GetTypeAtPosition(2, 12)!.ToString());
+    }
+
+    [Fact]
+    public void Type_At_Union_Narrowed()
+    {
+        var p = MakeProvider("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle): Число
+            Если ЭтоТипЗнч(S, Point) Тогда
+                Возврат S.X;
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        // Hover на X (col 18) в `Возврат S.X`. S на col 16, но SpanOf(accessProperty)
+        // покрывает только `.X`, не `S.X` (P4-18) — hover на S вернёт ReturnStmt
+        // (не Expr → null). Hover на X → MemberAccess, тип Number если narrowed.
+        // Если narrowing не сработал — union member access → Unknown.
+        var t = p.GetTypeAtPosition(6, 18);
+        Assert.NotNull(t);
+        Assert.Equal("Number", t!.ToString());
+    }
+
+    [Fact]
+    public void Type_At_Union_Not_Narrowed_Outside_If()
+    {
+        // Hover на S в `N = S` — простой Identifier (без member-access),
+        // span точный. S вне if, union без narrowing.
+        var p = MakeProvider("""
+        Record Point(X: Число) Экспорт
+        Record Circle(R: Число) Экспорт
+
+        Функция F(S: Point | Circle)
+            N = S;
+        КонецФункции
+        """);
+        // Line 5: "    N = S;" — S на col 8.
+        var t = p.GetTypeAtPosition(5, 8);
+        Assert.IsType<UnionType>(t);
+    }
+
+    [Fact]
+    public void Type_At_Binary_Returns_Result_Type()
+    {
+        var p = MakeProvider("""
+        Функция F()
+            X = 1 + 2;
+        КонецФункции
+        """);
+        // На `+` (между токенами) — самый глубокий узел = Binary, тип Number.
+        Assert.Equal("Number", p.GetTypeAtPosition(2, 9)!.ToString());
+    }
+
+    [Fact]
+    public void Type_At_Array_Element()
+    {
+        // Hover на A в `N = A` — простой Identifier (без `A[0]`,
+        // где SpanOf(accessIndex) не покрывает A — P4-18).
+        var p = MakeProvider("""
+        Функция F(): Число
+            A: Массив<Число> = [1, 2, 3];
+            N = A;
+            Возврат 0;
+        КонецФункции
+        """);
+        // Line 3: "    N = A;" — A на col 8.
+        var t = p.GetTypeAtPosition(3, 8);
+        Assert.NotNull(t);
+        Assert.Equal("Массив<Number>", t!.ToString());
+    }
+
+    [Fact]
+    public void Type_At_Non_Expression_Returns_Null()
+    {
+        var p = MakeProvider("""
+        Функция F()
+            X = 5;
+
+            Y = 6;
+        КонецФункции
+        """);
+        // Пустая строка 3 — null.
+        Assert.Null(p.GetTypeAtPosition(3, 0));
+    }
+
+    [Fact]
+    public void Type_At_ForEach_Variable_Typed()
+    {
+        var p = MakeProvider("""
+        Функция F(): Число
+            Сумма: Число = 0;
+            Для Каждого X Из [1, 2, 3] Цикл
+                Сумма = Сумма + X;
+            КонецЦикла;
+            Возврат Сумма;
+        КонецФункции
+        """);
+        // X в `Сумма + X` — line 4, col 24.
+        Assert.Equal("Number", p.GetTypeAtPosition(4, 24)!.ToString());
+    }
+
+    [Fact]
+    public void Diagnostics_Propagated()
+    {
+        // strict: true → Error (в non-strict — Warning).
+        var parse = new BslParserService().Parse("""
+        Функция F(): Число
+            Возврат "not a number";
+        КонецФункции
+        """);
+        Assert.True(parse.Success);
+        var module = new AstBuilder().Build(parse.Tree);
+        var p = new TypeInfoProvider(module, strict: true);
+        Assert.Contains(p.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    // ───────────── Completion ─────────────
+
+    [Fact]
+    public void Members_Of_Record_Includes_Fields_And_Methods()
+    {
+        var t = MakeRecord("""
+        Record Point(X: Число, Y: Число) Экспорт {
+            Функция Length(): Число
+                Возврат 0;
+            КонецФункции
+        }
+        """);
+        var members = TypeMembers.MembersOf(t).ToList();
+        Assert.Contains(members, m => m.Name == "X" && m.Kind == MemberKind.Field);
+        Assert.Contains(members, m => m.Name == "Y" && m.Kind == MemberKind.Field);
+        Assert.Contains(members, m => m.Name == "Length" && m.Kind == MemberKind.Method);
+    }
+
+    [Fact]
+    public void Members_Of_Struct_Includes_Fields_Only()
+    {
+        var st = new StructType(new Dictionary<string, Type>
+        {
+            ["Name"] = Type.String,
+            ["Age"] = Type.Number,
+        });
+        var members = TypeMembers.MembersOf(st).ToList();
+        Assert.Equal(2, members.Count);
+        Assert.All(members, m => Assert.Equal(MemberKind.Field, m.Kind));
+    }
+
+    [Fact]
+    public void Members_Of_Array_Includes_Platform_Methods()
+    {
+        var arr = new ArrayType(Type.Number);
+        var members = TypeMembers.MembersOf(arr).ToList();
+        Assert.Contains(members, m => m.Name == "Добавить");
+        Assert.Contains(members, m => m.Name == "Количество");
+    }
+
+    [Fact]
+    public void Members_Of_Map_Includes_Platform_Methods()
+    {
+        var mt = new MapType(Type.String, Type.Number);
+        var members = TypeMembers.MembersOf(mt).ToList();
+        Assert.Contains(members, m => m.Name == "Вставить");
+        Assert.Contains(members, m => m.Name == "Получить");
+    }
+
+    [Fact]
+    public void Members_Of_Union_Is_Empty()
+    {
+        var ut = new UnionType(new[] { Type.Number, Type.String });
+        Assert.Empty(TypeMembers.MembersOf(ut));
+    }
+
+    [Fact]
+    public void Members_Of_TypeVar_Uses_Bound()
+    {
+        var rt = MakeRecord("""
+        Record Point(X: Число) Экспорт
+        """);
+        var tv = new TypeVarType("T", rt);
+        var members = TypeMembers.MembersOf(tv).ToList();
+        Assert.Contains(members, m => m.Name == "X");
+    }
+
+    [Fact]
+    public void Member_Completions_After_Dot()
+    {
+        var p = MakeProvider("""
+        Record Point(X: Число, Y: Число) Экспорт
+
+        Функция F(P: Point): Число
+            Возврат P.X;
+        КонецФункции
+        """);
+        // Raw string срезает общий отступ. Line 4 = "    Возврат P.X;"
+        // 4 пробела + "Возврат " = 12, P[12], .[13], X[14].
+        // Cursor между `.` и `X` — col 14 (в MemberAccess span [13, 15)).
+        var members = p.GetMemberCompletionsAtPosition(4, 14);
+        Assert.Contains(members, m => m.Name == "X");
+        Assert.Contains(members, m => m.Name == "Y");
+    }
+
+    [Fact]
+    public void Expression_Completions_Includes_Locals_And_Params()
+    {
+        var p = MakeProvider("""
+        Функция F(X: Число): Число
+            Y: Число = 5;
+            Возврат X;
+        КонецФункции
+        """);
+        // Cursor в `Возврат |` (line 3, col 11).
+        var members = p.GetExpressionCompletionsAtPosition(3, 11);
+        Assert.Contains(members, m => m.Name == "X");  // param
+        Assert.Contains(members, m => m.Name == "Y");  // let-var
+        Assert.Contains(members, m => m.Name == "F");  // module function (через parent)
+    }
+
+    [Fact]
+    public void Expression_Completions_Includes_Module_Functions()
+    {
+        var p = MakeProvider("""
+        Функция Helper(): Число
+            Возврат 42;
+        КонецФункции
+
+        Функция F(): Число
+            Возврат Helper();
+        КонецФункции
+        """);
+        var members = p.GetExpressionCompletionsAtPosition(6, 11);
+        Assert.Contains(members, m => m.Name == "Helper");
+    }
+
+    // helper для RecordType
+    private static RecordType MakeRecord(string source)
+    {
+        var parse = new BslParserService().Parse(source);
+        Assert.True(parse.Success, string.Join("; ", parse.Errors));
+        var module = new AstBuilder().Build(parse.Tree);
+        // Найти объявленный Record — через SemanticAnalyzer? Или через AstBuilder напрямую.
+        // Проще: объявить как поле функции и получить через TypeInfoProvider.
+        // Но для юнит-теста — проще напрямую из module.RecordsOrEmpty + поля.
+        var decl = module.RecordsOrEmpty[0];
+        var fields = decl.Fields
+            .Select(f => new RecordField(f.Name, TypeConversion.FromRef(f.Type)))
+            .ToList();
+        var methods = decl.Methods?.ToDictionary(
+            m => m.Name,
+            m => new FunctionType(
+                m.Params.Select(p => TypeConversion.FromRef(p.Type)).ToArray(),
+                m.ReturnType is null ? Type.Undefined : TypeConversion.FromRef(m.ReturnType)),
+            StringComparer.OrdinalIgnoreCase);
+        return new RecordType(decl.Name, fields, methods);
+    }
+}

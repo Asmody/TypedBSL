@@ -32,6 +32,9 @@ public class Scope
 
     public Symbol? Lookup(string name)
         => _symbols.TryGetValue(name, out var s) ? s : Parent?.Lookup(name);
+
+    /// <summary>Все символы, объявленные непосредственно в этом scope (без parent'ов).</summary>
+    public IEnumerable<Symbol> AllSymbols() => _symbols.Values;
 }
 
 /// <summary>

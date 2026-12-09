@@ -1,0 +1,202 @@
+using TypedBsl.Compiler.Ast;
+
+namespace TypedBsl.Compiler.Semantics.Query;
+
+/// <summary>
+/// Position-based запросы к AST. Координаты — 1-based line, 0-based column
+/// (как в <see cref="SourceSpan"/> и ANTLR IToken).
+///
+/// Внешние потребители (LSP, playground) конвертируют в свою систему:
+///   LSP: 0-based line, 0-based col.
+///   Monaco: 1-based line, 0-based col (как здесь).
+/// </summary>
+public static class AstQuery
+{
+    /// <summary>
+    /// Самый глубокий узел AST, чей Span содержит (line, col).
+    /// На токене — сам токен (лист). Между токенами — объёмлющее выражение.
+    /// На whitespace между statement'ами, на <c>;</c> вне узла, на EOF — <c>null</c>.
+    /// Структурные контейнеры (<see cref="ModuleAst"/>, <see cref="BlockStmtAst"/>)
+    /// не возвращаются как leaf — только как обёртка над реальным узлом.
+    /// </summary>
+    public static AstNode? NodeAtPosition(ModuleAst module, int line, int col)
+        => Descend(module, line, col);
+
+    /// <summary>
+    /// Проверка: попадает ли (line, col) в Span. End исключающий
+    /// (как Monaco/LSP): <c>[Start, End)</c>. <see cref="SourceSpan.None"/> — false.
+    /// </summary>
+    public static bool SpanContains(SourceSpan span, int line, int col)
+    {
+        if (span == SourceSpan.None) return false;
+        if (line < span.Line || line > span.EndLine) return false;
+        if (line == span.Line && col < span.Column) return false;
+        if (line == span.EndLine && col >= span.EndColumn) return false;
+        return true;
+    }
+
+    // ───────────── traversal ─────────────
+
+    private static AstNode? Descend(AstNode node, int line, int col)
+    {
+        if (!SpanContains(node.Span, line, col)) return null;
+
+        // Структурные контейнеры — не leaf для hover/completion.
+        // Но всё равно спускаемся: statement/expression внутри — вернём их.
+        AstNode? best = IsStructuralContainer(node) ? null : node;
+
+        foreach (var child in ChildrenOf(node))
+        {
+            var inner = Descend(child, line, col);
+            if (inner is null) continue;
+
+            // Smallest span wins. Защита от pre-existing bug в AstBuilder:
+            // IdentifierExprAst в complexIdentifier / call-target получает
+            // span всего выражения (R.Field, G(args)), а не только токена.
+            // Без этого на `G(1 + 2)` cursor на `1` возвращал бы Ident(G),
+            // а не Literal(1). См. P4-18 в backlog.
+            if (best is null || IsSmallerSpan(inner.Span, best.Span))
+                best = inner;
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// «Уже» ли span a, чем span b. Приоритет: меньший EndLine, меньший EndColumn,
+    /// больший StartLine, больший StartColumn. Это даёт «самый глубокий» узел,
+    /// не полагаясь на порядок обхода.
+    /// </summary>
+    private static bool IsSmallerSpan(SourceSpan a, SourceSpan b)
+    {
+        if (a.EndLine != b.EndLine) return a.EndLine < b.EndLine;
+        if (a.EndColumn != b.EndColumn) return a.EndColumn < b.EndColumn;
+        if (a.Line != b.Line) return a.Line > b.Line;
+        return a.Column > b.Column;
+    }
+
+    private static bool IsStructuralContainer(AstNode node) => node switch
+    {
+        // FuncDeclAst — обёртка (params + body). На имени функции возвращать
+        // сам FuncDeclAst не нужно (нет NameSpan; hover на именах — отдельный
+        // API DeclarationAtPosition, позже). В whitespace внутри тела FuncDeclAst
+        // тоже не должен быть leaf.
+        ModuleAst or BlockStmtAst or FuncDeclAst => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// Дети узла в AST-иерархии. Порядок — как в исходнике (для
+    /// детерминированной работы при коллизиях на границах).
+    /// Type-аннотации (NamedTypeRef / FunctionTypeRef / StructTypeRef / UnionTypeRef)
+    /// не возвращаются — для hover на типах отдельный API (будет позже).
+    /// </summary>
+    private static IEnumerable<AstNode> ChildrenOf(AstNode node) => node switch
+    {
+        // ─── declarations ───
+        ModuleAst m => m.Variables.Cast<AstNode>()
+            .Concat(m.Declarations)
+            .Concat(new AstNode[] { m.TopLevelStatements }),
+
+        FuncDeclAst f => f.Params.Cast<AstNode>()
+            .Concat(f.LocalVars)
+            .Concat(new AstNode[] { f.Body }),
+
+        ParamAst p => p.DefaultValue is null
+            ? Array.Empty<AstNode>()
+            : new AstNode[] { p.DefaultValue },
+
+        VarDeclAst => Array.Empty<AstNode>(),
+
+        // ─── statements ───
+        BlockStmtAst b => b.Statements,
+
+        LetStmtAst l => new AstNode[] { l.Initializer },
+
+        AssignmentStmtAst a => new AstNode[] { a.Target, a.Value },
+
+        CallStmtAst c => new AstNode[] { c.Call },
+
+        ReturnStmtAst r => r.Value is null
+            ? Array.Empty<AstNode>()
+            : new AstNode[] { r.Value },
+
+        IfStmtAst i => new AstNode[] { i.Condition, i.ThenBody }
+            .Concat(i.ElseIfs.SelectMany(ei =>
+                new AstNode[] { ei.Condition, ei.Body }))
+            .Concat(i.ElseBody is null
+                ? Array.Empty<AstNode>()
+                : new AstNode[] { i.ElseBody }),
+
+        WhileStmtAst w => new AstNode[] { w.Condition, w.Body },
+
+        ForStmtAst f => new AstNode[] { f.From, f.To, f.Body },
+
+        ForEachStmtAst fe => new AstNode[] { fe.In, fe.Body },
+
+        TryStmtAst t => new AstNode[] { t.TryBody, t.ExceptBody },
+
+        RaiseStmtAst ra => ra.Value is null
+            ? Array.Empty<AstNode>()
+            : new AstNode[] { ra.Value },
+
+        ExecuteStmtAst ex => new AstNode[] { ex.Arg },
+
+        AddHandlerStmtAst ah => new AstNode[] { ah.Event, ah.Handler },
+        RemoveHandlerStmtAst rh => new AstNode[] { rh.Event, rh.Handler },
+        WaitStmtAst ws => new AstNode[] { ws.Operand },
+
+        LabelStmtAst lbl => lbl.Inner is null
+            ? Array.Empty<AstNode>()
+            : new AstNode[] { lbl.Inner },
+
+        // ─── expressions ───
+        IdentifierExprAst => Array.Empty<AstNode>(),
+        LiteralExprAst => Array.Empty<AstNode>(),
+
+        MemberAccessExprAst m => new AstNode[] { m.Target },
+
+        IndexAccessExprAst ix => new AstNode[] { ix.Target, ix.Index },
+
+        CallExprAst c => new AstNode[] { c.Target }
+            .Concat(c.Arguments.Where(a => a is not null).Cast<AstNode>()),
+
+        BinaryExprAst b => new AstNode[] { b.Left, b.Right },
+        UnaryExprAst u => new AstNode[] { u.Operand },
+        TernaryExprAst t => new AstNode[] { t.Condition, t.Then, t.Else },
+
+        NewExprAst n => (n.TypeExpr is null
+                ? Array.Empty<AstNode>()
+                : new AstNode[] { n.TypeExpr })
+            .Concat(n.Arguments.Where(a => a is not null).Cast<AstNode>()),
+
+        WaitExprAst w => new AstNode[] { w.Operand },
+
+        LambdaExprAst lam => lam.Params.Cast<AstNode>()
+            .Concat(new AstNode[] { lam.Body })
+            .Concat(lam.BlockBody is null
+                ? Array.Empty<AstNode>()
+                : new AstNode[] { lam.BlockBody }),
+
+        ArrayLiteralExprAst arr => arr.Elements,
+
+        StructLiteralExprAst s => s.Fields.Cast<AstNode>(),
+
+        CaseExprAst c => new AstNode[] { c.Selector }
+            .Concat(c.Branches)
+            .Concat(c.Else is null
+                ? Array.Empty<AstNode>()
+                : new AstNode[] { c.Else }),
+
+        CaseBranchAst b => new AstNode[] { b.Pattern, b.Body },
+
+        LiteralCasePatternAst lp => new AstNode[] { lp.Value },
+
+        TypeCasePatternAst => Array.Empty<AstNode>(),
+
+        ArrayElementAst el => new AstNode[] { el.Value },
+        NamedStructFieldAst nf => new AstNode[] { nf.Value },
+        SpreadStructFieldAst sf => new AstNode[] { sf.Value },
+
+        _ => Array.Empty<AstNode>(),
+    };
+}

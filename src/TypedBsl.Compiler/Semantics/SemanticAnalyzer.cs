@@ -1,6 +1,7 @@
 using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation.Project;
+using TypedBsl.Compiler.Semantics.Query;
 using static TypedBsl.Compiler.Semantics.TypeCompat;
 
 namespace TypedBsl.Compiler.Semantics;
@@ -207,6 +208,25 @@ public sealed class SemanticAnalyzer
 
     private void CheckFunction(FuncDeclAst f)
     {
+        var scope = BuildFunctionScope(f, emitDiagnostics: true);
+        var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
+        var typeVarBounds = ResolveGenericBounds(f);
+
+        var returnType = f.IsFunction
+            ? ResolveTypeRef(f.ReturnType, _moduleScope, typeVars, typeVarBounds)
+            : Type.Undefined;
+
+        CheckBlock(f.Body, scope, returnType);
+    }
+
+    /// <summary>
+    /// Строит локальный scope функции: parent — <see cref="_moduleScope"/>,
+    /// внутри — params и locals. Используется в <see cref="CheckFunction"/>
+    /// (с диагностиками на дубликаты) и в <see cref="GetScopeAtPosition"/>
+    /// (без диагностик — LSP не должен генерировать ошибки из collect-фазы).
+    /// </summary>
+    private Scope BuildFunctionScope(FuncDeclAst f, bool emitDiagnostics = false)
+    {
         var scope = new Scope(_moduleScope);
         var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
         var typeVarBounds = ResolveGenericBounds(f);
@@ -214,21 +234,153 @@ public sealed class SemanticAnalyzer
         foreach (var p in f.Params)
         {
             var t = ResolveTypeRef(p.Type, _moduleScope, typeVars, typeVarBounds);
-            if (!scope.TryDeclare(p.Name, t, SymbolKind.Parameter))
+            if (!scope.TryDeclare(p.Name, t, SymbolKind.Parameter) && emitDiagnostics)
                 Error(p.Span, $"Duplicate parameter '{p.Name}'");
         }
         foreach (var v in f.LocalVars)
         {
             var t = ResolveTypeRef(v.Type, _moduleScope, typeVars, typeVarBounds);
-            if (!scope.TryDeclare(v.Name, t, SymbolKind.Variable))
+            if (!scope.TryDeclare(v.Name, t, SymbolKind.Variable) && emitDiagnostics)
                 Error(v.Span, $"Duplicate local variable '{v.Name}'");
         }
+        return scope;
+    }
 
-        var returnType = f.IsFunction
-            ? ResolveTypeRef(f.ReturnType, _moduleScope, typeVars, typeVarBounds)
-            : Type.Undefined;
+    // ───────────── Position-based queries (LSP) ─────────────
 
-        CheckBlock(f.Body, scope, returnType);
+    /// <summary>
+    /// Scope в точке (line, col): модульные символы + params/locals функции +
+    /// narrowing по enclosing <c>Если</c>/<c>Пока</c>/<c>Для Каждого</c>.
+    ///
+    /// Требует предварительного <see cref="Analyze"/> — модульный scope строится там.
+    /// Не эмитит диагностик (collect-фаза для LSP).
+    /// </summary>
+    public Scope? GetScopeAtPosition(ModuleAst module, int line, int col)
+    {
+        foreach (var f in module.Declarations)
+        {
+            if (!AstQuery.SpanContains(f.Span, line, col)) continue;
+            var funcScope = new Scope(_moduleScope);
+            var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
+            var typeVarBounds = ResolveGenericBounds(f);
+            foreach (var p in f.Params)
+                funcScope.TryDeclare(p.Name,
+                    ResolveTypeRef(p.Type, _moduleScope, typeVars, typeVarBounds),
+                    SymbolKind.Parameter);
+            foreach (var v in f.LocalVars)
+                funcScope.TryDeclare(v.Name,
+                    ResolveTypeRef(v.Type, _moduleScope, typeVars, typeVarBounds),
+                    SymbolKind.Variable);
+            return WalkToPosition(f.Body, funcScope, line, col);
+        }
+
+        if (AstQuery.SpanContains(module.TopLevelStatements.Span, line, col))
+            return WalkToPosition(module.TopLevelStatements, _moduleScope, line, col);
+
+        if (AstQuery.SpanContains(module.Span, line, col))
+            return _moduleScope;
+
+        return null;
+    }
+
+    private Scope WalkToPosition(BlockStmtAst block, Scope scope, int line, int col)
+    {
+        foreach (var stmt in block.Statements)
+        {
+            if (!AstQuery.SpanContains(stmt.Span, line, col)) continue;
+            return WalkStmtToPosition(stmt, scope, line, col);
+        }
+        return scope;
+    }
+
+    private Scope WalkStmtToPosition(StmtAst stmt, Scope scope, int line, int col) => stmt switch
+    {
+        IfStmtAst i => WalkIfToPosition(i, scope, line, col),
+        WhileStmtAst w => WalkWhileToPosition(w, scope, line, col),
+        ForStmtAst f => WalkForToPosition(f, scope, line, col),
+        ForEachStmtAst fe => WalkForEachToPosition(fe, scope, line, col),
+        TryStmtAst t => WalkTryToPosition(t, scope, line, col),
+        BlockStmtAst b => WalkToPosition(b, scope, line, col),
+        LabelStmtAst lbl when lbl.Inner is not null => WalkStmtToPosition(lbl.Inner, scope, line, col),
+        _ => scope,
+    };
+
+    private Scope WalkIfToPosition(IfStmtAst i, Scope scope, int line, int col)
+    {
+        if (AstQuery.SpanContains(i.ThenBody.Span, line, col))
+        {
+            var thenScope = new NarrowScope(scope);
+            ApplyGuard(thenScope, MatchTypeGuard(i.Condition, scope), EmptyNarrowings, scope);
+            return WalkToPosition(i.ThenBody, thenScope, line, col);
+        }
+
+        var narrowings = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+        AccumulateNegative(narrowings, MatchTypeGuard(i.Condition, scope), scope);
+
+        foreach (var (cond, body) in i.ElseIfs)
+        {
+            if (AstQuery.SpanContains(body.Span, line, col))
+            {
+                var branchScope = new NarrowScope(scope);
+                ApplyNarrowings(scope, branchScope, narrowings);
+                ApplyGuard(branchScope, MatchTypeGuard(cond, scope), narrowings, scope);
+                return WalkToPosition(body, branchScope, line, col);
+            }
+            AccumulateNegative(narrowings, MatchTypeGuard(cond, scope), scope);
+        }
+
+        if (i.ElseBody is not null && AstQuery.SpanContains(i.ElseBody.Span, line, col))
+        {
+            var elseScope = new NarrowScope(scope);
+            ApplyNarrowings(scope, elseScope, narrowings);
+            return WalkToPosition(i.ElseBody, elseScope, line, col);
+        }
+
+        return scope;
+    }
+
+    private Scope WalkWhileToPosition(WhileStmtAst w, Scope scope, int line, int col)
+    {
+        if (AstQuery.SpanContains(w.Body.Span, line, col))
+        {
+            var whileScope = new NarrowScope(scope);
+            ApplyGuard(whileScope, MatchTypeGuard(w.Condition, scope), EmptyNarrowings, scope);
+            return WalkToPosition(w.Body, whileScope, line, col);
+        }
+        return scope;
+    }
+
+    private Scope WalkForToPosition(ForStmtAst f, Scope scope, int line, int col)
+    {
+        if (AstQuery.SpanContains(f.Body.Span, line, col))
+        {
+            // Переменная цикла `Для X = A По B` — Число. В CheckStmt
+            // переменная не декларируется (pre-existing gap, отдельная задача).
+            var bodyScope = new NarrowScope(scope);
+            bodyScope.Shadow(f.Variable, Type.Number, SymbolKind.Variable);
+            return WalkToPosition(f.Body, bodyScope, line, col);
+        }
+        return scope;
+    }
+
+    private Scope WalkForEachToPosition(ForEachStmtAst fe, Scope scope, int line, int col)
+    {
+        if (AstQuery.SpanContains(fe.Body.Span, line, col))
+        {
+            var bodyScope = new NarrowScope(scope);
+            bodyScope.Shadow(fe.Variable, ElementTypeOf(TypeOf(fe.In, scope)), SymbolKind.Variable);
+            return WalkToPosition(fe.Body, bodyScope, line, col);
+        }
+        return scope;
+    }
+
+    private Scope WalkTryToPosition(TryStmtAst t, Scope scope, int line, int col)
+    {
+        if (AstQuery.SpanContains(t.TryBody.Span, line, col))
+            return WalkToPosition(t.TryBody, scope, line, col);
+        if (AstQuery.SpanContains(t.ExceptBody.Span, line, col))
+            return WalkToPosition(t.ExceptBody, scope, line, col);
+        return scope;
     }
 
     private void CheckBlock(BlockStmtAst block, Scope scope, Type returnType)
@@ -612,8 +764,8 @@ public sealed class SemanticAnalyzer
 
     // ───────────── Type inference ─────────────
 
-    private Type TypeOf(ExprAst expr, Scope scope, Type? expected = null)
-        => expr switch
+    public Type TypeOf(ExprAst expr, Scope scope, Type? expected = null)
+    => expr switch
         {
             LiteralExprAst lit => LiteralType(lit),
             IdentifierExprAst id => scope.Lookup(id.Name)?.Type ?? Type.Unknown,
