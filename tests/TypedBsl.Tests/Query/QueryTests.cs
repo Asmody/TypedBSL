@@ -526,4 +526,102 @@ public class QueryTests
             StringComparer.OrdinalIgnoreCase);
         return new RecordType(decl.Name, fields, methods);
     }
+
+    // ───────────── Lambda hover ─────────────
+
+    [Fact]
+    public void Type_At_Lambda_Parameter_Declaration()
+    {
+        var (ast, p) = MakeProviderWithAst("""
+        Record Employee(Age: Число) Экспорт {
+            Функция IsAdult(): Булево
+                Возврат this.Age >= 18;
+            КонецФункции
+        }
+
+        Функция F(People: Массив<Employee>): Массив<Employee>
+            Возврат People.Фильтр(e => e.IsAdult());
+        КонецФункции
+        """);
+        var lambda = FindFirst<LambdaExprAst>(ast);
+        Assert.NotNull(lambda);
+        var param = lambda!.Params.First(x => x.Name == "e");
+        var t = p.GetTypeAtPosition(param.Span.Line, param.Span.Column);
+        Assert.NotNull(t);
+        Assert.IsType<RecordType>(t);
+    }
+
+    [Fact]
+    public void Type_At_Lambda_Body_Variable()
+    {
+        var (ast, p) = MakeProviderWithAst("""
+        Record Employee(Age: Число) Экспорт {
+            Функция IsAdult(): Булево
+                Возврат this.Age >= 18;
+            КонецФункции
+        }
+
+        Функция F(People: Массив<Employee>): Массив<Employee>
+            Возврат People.Фильтр(e => e.IsAdult());
+        КонецФункции
+        """);
+        var lambda = FindFirst<LambdaExprAst>(ast);
+        Assert.NotNull(lambda);
+        var bodyE = FindFirst<IdentifierExprAst>(lambda!.Body, n => n.Name == "e");
+        Assert.NotNull(bodyE);
+        var t = p.GetTypeAtPosition(bodyE!.Span.Line, bodyE.Span.Column);
+        Assert.NotNull(t);
+        Assert.IsType<RecordType>(t);
+    }
+
+    [Fact]
+    public void Type_At_Lambda_Itself()
+    {
+        var (ast, p) = MakeProviderWithAst("""
+        Record Employee(Age: Число) Экспорт {
+            Функция IsAdult(): Булево
+                Возврат this.Age >= 18;
+            КонецФункции
+        }
+
+        Функция F(People: Массив<Employee>): Массив<Employee>
+            Возврат People.Фильтр(e => e.IsAdult());
+        КонецФункции
+        """);
+        var lambda = FindFirst<LambdaExprAst>(ast);
+        Assert.NotNull(lambda);
+        // Cursor на lambda.Span.Column = 26 попадает в param (smallest-wins).
+        // Берём позицию сразу за param (exclusive EndColumn = 27) — это
+        // промежуток ` => `, только в Lambda.Span, не в param, не в body.
+        var paramEnd = lambda!.Params[0].Span.EndColumn;
+        var t = p.GetTypeAtPosition(lambda.Span.Line, paramEnd);
+        Assert.NotNull(t);
+        Assert.IsType<FunctionType>(t);
+    }
+
+    // ───────────── helpers для AST-поиска ─────────────
+
+    private static (ModuleAst Ast, TypeInfoProvider Provider) MakeProviderWithAst(string source)
+    {
+        var parse = new BslParserService().Parse(source);
+        Assert.True(parse.Success, string.Join("; ", parse.Errors));
+        var module = new AstBuilder().Build(parse.Tree);
+        return (module, new TypeInfoProvider(module));
+    }
+
+    private static T? FindFirst<T>(AstNode node) where T : AstNode
+    {
+        if (node is T t) return t;
+        foreach (var child in AstQuery.ChildrenOf(node))
+            if (FindFirst<T>(child) is { } found) return found;
+        return null;
+    }
+
+    private static T? FindFirst<T>(AstNode node, Func<T, bool> predicate) where T : AstNode
+    {
+        if (node is T t && predicate(t)) return t;
+        foreach (var child in AstQuery.ChildrenOf(node))
+            if (FindFirst<T>(child, predicate) is { } found) return found;
+        return null;
+    }
 }

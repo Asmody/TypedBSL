@@ -9,6 +9,11 @@ namespace TypedBsl.Compiler.Semantics;
 public sealed class SemanticAnalyzer
 {
     private readonly List<Diagnostic> _diagnostics = new();
+    // Тип каждого AST-узла, вычисленный во время Analyze. Используется
+    // для hover/completion в LSP (P5-10: заменяет re-run TypeOf с null
+    // expected, который давал (?) => ? для лямбд и Unknown для param'ов).
+    private readonly Dictionary<SourceSpan, Type> _typeTable = new();
+
     private readonly bool _strict;
     private readonly ProjectContext? _projectContext;
     private readonly string? _currentDispatcherModuleName;
@@ -43,6 +48,7 @@ public sealed class SemanticAnalyzer
     public IReadOnlyList<Diagnostic> Analyze(ModuleAst module)
     {
         _diagnostics.Clear();
+        _typeTable.Clear();
         _recordMethodCalls.Clear();
         _crossModuleRecords.NewExprQualifiedNames.Clear();
         _crossModuleRecords.EtoTipZnchIdentifiers.Clear();
@@ -234,8 +240,8 @@ public sealed class SemanticAnalyzer
         foreach (var p in f.Params)
         {
             var t = ResolveTypeRef(p.Type, _moduleScope, typeVars, typeVarBounds);
-            if (!scope.TryDeclare(p.Name, t, SymbolKind.Parameter) && emitDiagnostics)
-                Error(p.Span, $"Duplicate parameter '{p.Name}'");
+            scope.TryDeclare(p.Name, t, SymbolKind.Parameter);
+            _typeTable[p.Span] = t;
         }
         foreach (var v in f.LocalVars)
         {
@@ -765,7 +771,21 @@ public sealed class SemanticAnalyzer
     // ───────────── Type inference ─────────────
 
     public Type TypeOf(ExprAst expr, Scope scope, Type? expected = null)
-    => expr switch
+    {
+        var result = TypeOfCore(expr, scope, expected);
+        _typeTable[expr.Span] = result;
+        return result;
+    }
+
+    /// <summary>
+    /// Тип по Span из таблицы, заполненной во время <see cref="Analyze"/>.
+    /// <c>null</c> — Span не из AST или позиция не в expression.
+    /// </summary>
+    public Type? TryGetType(SourceSpan span)
+        => _typeTable.TryGetValue(span, out var t) ? t : null;
+
+    private Type TypeOfCore(ExprAst expr, Scope scope, Type? expected = null)
+        => expr switch
         {
             LiteralExprAst lit => LiteralType(lit),
             IdentifierExprAst id => scope.Lookup(id.Name)?.Type ?? Type.Unknown,
@@ -1313,11 +1333,19 @@ public sealed class SemanticAnalyzer
         var l = TypeOf(b.Left, scope);
         var r = TypeOf(b.Right, scope);
 
+        // Equality (=, <>) работает для любого типа — records, примитивы,
+        // typevar. Bound не нужен: `X = Y` семантически корректно для
+        // любых X, Y. Проверяется ДО TypeVar-guard.
+        if (b.Op is BinaryOp.Eq or BinaryOp.Neq)
+            return Type.Boolean;
+
         // Раскрываем bound'ы TypeVar'ов
         var lEff = ExpandBound(l);
         var rEff = ExpandBound(r);
 
-        // TypeVar без bound — операция недопустима
+        // TypeVar без bound — операция недопустима. Для And/Or (логика
+        // требует Boolean) и Lt/Gt/Lte/Gte (требует Number/String) —
+        // T без bound не подходит.
         if ((l is TypeVarType && lEff is null)
             || (r is TypeVarType && rEff is null))
         {
@@ -1328,9 +1356,8 @@ public sealed class SemanticAnalyzer
             return Type.Unknown;
         }
 
-        // Логические и сравнительные — всегда Boolean
+        // And/Or/Lt/Gt/Lte/Gte — Boolean, если операнды прошли TypeVar-guard.
         if (b.Op is BinaryOp.And or BinaryOp.Or
-            or BinaryOp.Eq or BinaryOp.Neq
             or BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Lte or BinaryOp.Gte)
             return Type.Boolean;
 
@@ -1927,6 +1954,7 @@ public sealed class SemanticAnalyzer
             else
                 t = Type.Unknown;
             paramTypes.Add(t);
+            _typeTable[p.Span] = t;  // для hover на параметре
         }
 
         var lamScope = new Scope(scope);

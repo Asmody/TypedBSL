@@ -323,7 +323,7 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
     {
         ExprAst? baseExpr = null;
         if (context.IDENTIFIER() is { } id)
-            baseExpr = new IdentifierExprAst(SpanOf(context), id.GetText());
+            baseExpr = new IdentifierExprAst(SpanOf(id.Symbol), id.GetText());
         else if (context.globalMethodCall() is { } gm)
             baseExpr = Visit(gm) as ExprAst;
 
@@ -334,9 +334,10 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
         if (context.accessCall() is { } ac)
         {
             var methodName = ac.methodCall().methodName().GetText();
-            var member = new MemberAccessExprAst(SpanOf(ac), current, methodName);
+            var member = new MemberAccessExprAst(
+                SpanOf(current.Span, ac), current, methodName);
             var args = ExtractCallArgs(ac.methodCall().doCall());
-            current = new CallExprAst(SpanOf(ac), member, args);
+            current = new CallExprAst(SpanOf(current.Span, ac), member, args);
         }
         // incompleteAccess — parse-error case, пропускаем
 
@@ -591,14 +592,16 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
         }
         if (context.globalMethodCall() is { } gm) return Visit(gm) as ExprAst;
         if (context.waitExpression() is { } w) return Visit(w) as ExprAst;
-        if (context.IDENTIFIER() is { } id) return new IdentifierExprAst(SpanOf(context), id.GetText());
+        if (context.IDENTIFIER() is { } id)
+            return new IdentifierExprAst(SpanOf(id.Symbol), id.GetText());
         return null;
     }
 
     public override AstNode? VisitComplexIdentifier(BSLParser.ComplexIdentifierContext context)
     {
         ExprAst? baseExpr = null;
-        if (context.IDENTIFIER() is { } id) baseExpr = new IdentifierExprAst(SpanOf(context), id.GetText());
+        if (context.IDENTIFIER() is { } id)
+            baseExpr = new IdentifierExprAst(SpanOf(id.Symbol), id.GetText());
         else if (context.newExpression() is { } ne) baseExpr = Visit(ne) as ExprAst;
         else if (context.ternaryOperator() is { } to) baseExpr = Visit(to) as ExprAst;
         else if (context.globalMethodCall() is { } gm) baseExpr = Visit(gm) as ExprAst;
@@ -612,7 +615,7 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
     {
         ExprAst? baseExpr = null;
         if (context.IDENTIFIER() is { } id)
-            baseExpr = new IdentifierExprAst(SpanOf(context), id.GetText());
+            baseExpr = new IdentifierExprAst(SpanOf(id.Symbol), id.GetText());
         else if (context.globalMethodCall() is { } gm)
             baseExpr = Visit(gm) as ExprAst;
 
@@ -625,11 +628,13 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
 
             // 2. Финальный accessProperty / accessIndex — то, что терялось
             if (acc.accessProperty() is { } ap)
-                return new MemberAccessExprAst(SpanOf(ap), current, ap.IDENTIFIER().GetText());
+                return new MemberAccessExprAst(
+                    SpanOf(current.Span, ap), current, ap.IDENTIFIER().GetText());
             if (acc.accessIndex() is { } ai)
             {
                 if (Visit(ai.expression()) is ExprAst idx)
-                    return new IndexAccessExprAst(SpanOf(ai), current, idx);
+                    return new IndexAccessExprAst(
+                        SpanOf(current.Span, ai), current, idx);
             }
             return current;
         }
@@ -643,19 +648,22 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
         {
             if (mod.accessProperty() is { } ap)
             {
-                current = new MemberAccessExprAst(SpanOf(mod), current, ap.IDENTIFIER().GetText());
+                current = new MemberAccessExprAst(
+                    SpanOf(current.Span, mod), current, ap.IDENTIFIER().GetText());
             }
             else if (mod.accessIndex() is { } ai)
             {
                 if (Visit(ai.expression()) is ExprAst idx)
-                    current = new IndexAccessExprAst(SpanOf(mod), current, idx);
+                    current = new IndexAccessExprAst(
+                        SpanOf(current.Span, mod), current, idx);
             }
             else if (mod.accessCall() is { } ac)
             {
                 var methodName = ac.methodCall().methodName().GetText();
-                var member = new MemberAccessExprAst(SpanOf(ac), current, methodName);
+                var member = new MemberAccessExprAst(
+                    SpanOf(current.Span, ac), current, methodName);
                 var args = ExtractCallArgs(ac.methodCall().doCall());
-                current = new CallExprAst(SpanOf(ac), member, args);
+                current = new CallExprAst(SpanOf(current.Span, ac), member, args);
             }
             // incompleteAccess: пропускаем (обычно это уже ошибка парсинга)
         }
@@ -736,14 +744,17 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
         {
             foreach (var lp in lpl.lambdaParam())
             {
+                var idTok = lp.IDENTIFIER().Symbol;
                 var name = lp.IDENTIFIER().GetText();
                 var type = lp.typeExpr() is { } te ? Visit(te) as TypeRef : null;
-                parameters.Add(new ParamAst(SpanOf(lp), name, type, null, ByVal: false));
+                parameters.Add(new ParamAst(SpanOf(idTok), name, type, null, ByVal: false));
             }
         }
         else if (context.IDENTIFIER() is { } id)
         {
-            parameters.Add(new ParamAst(SpanOf(context), id.GetText(), null, null, ByVal: false));
+            // Точечный Span идентификатора, не весь lambda (P4-18: иначе
+            // ParamAst.Span == LambdaExprAst.Span → коллизия в _typeTable).
+            parameters.Add(new ParamAst(SpanOf(id.Symbol), id.GetText(), null, null, ByVal: false));
         }
 
         // Expression-форма
@@ -1023,6 +1034,22 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
         var stop = ctx.Stop ?? start;
         var endCol = stop.Column + (stop.Text?.Length ?? 0);
         return new SourceSpan(start.Line, start.Column, stop.Line, endCol);
+    }
+
+    /// <summary>Точечный Span одного токена (для Identifier/Param, где
+    /// SpanOf(context) расширяется до всего выражения — P4-18).</summary>
+    private static SourceSpan SpanOf(IToken token)
+        => new(token.Line, token.Column, token.Line, token.Column + (token.Text?.Length ?? 0));
+
+    /// <summary>Span от base до конца контекста (P4-18 (3): MemberAccess/CallExpr
+    /// в цепочке модификаторов должны включать base, иначе cursor на base
+    /// не попадает в span всего выражения).</summary>
+    private static SourceSpan SpanOf(SourceSpan baseSpan, ParserRuleContext ctx)
+    {
+        var stop = ctx.Stop;
+        if (stop is null) return baseSpan;
+        return new SourceSpan(baseSpan.Line, baseSpan.Column,
+            stop.Line, stop.Column + (stop.Text?.Length ?? 0));
     }
 
     private static MethodContext ParseContext(string directiveText)

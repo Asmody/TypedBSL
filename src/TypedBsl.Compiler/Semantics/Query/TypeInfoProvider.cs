@@ -63,11 +63,12 @@ public sealed class TypeInfoProvider
     /// <c>null</c> — позиция не в expression или тип не резолвится.</summary>
     public Type? GetTypeAtPosition(int line, int col)
     {
-        if (AstQuery.NodeAtPosition(_module, line, col) is not ExprAst expr)
-            return null;
-        var scope = _analyzer.GetScopeAtPosition(_module, line, col);
-        if (scope is null) return null;
-        return _analyzer.TypeOf(expr, scope);
+        // Читаем из таблицы типов (заполнена во время Analyze с правильным
+        // expected-контекстом). Раньше вызывали TypeOf с null expected —
+        // для лямбд давало (?) => ? вместо (Employee) => Boolean.
+        var node = AstQuery.NodeAtPosition(_module, line, col);
+        if (node is null) return null;
+        return _analyzer.TryGetType(node.Span);
     }
 
     /// <summary>

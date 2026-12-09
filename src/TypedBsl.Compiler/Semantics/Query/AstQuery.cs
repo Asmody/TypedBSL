@@ -90,7 +90,7 @@ public static class AstQuery
     /// Type-аннотации (NamedTypeRef / FunctionTypeRef / StructTypeRef / UnionTypeRef)
     /// не возвращаются — для hover на типах отдельный API (будет позже).
     /// </summary>
-    private static IEnumerable<AstNode> ChildrenOf(AstNode node) => node switch
+    public static IEnumerable<AstNode> ChildrenOf(AstNode node) => node switch
     {
         // ─── declarations ───
         ModuleAst m => m.Variables.Cast<AstNode>()
