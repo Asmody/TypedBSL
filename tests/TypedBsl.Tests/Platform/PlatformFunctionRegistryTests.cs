@@ -1,5 +1,4 @@
 ﻿using TypedBsl.Compiler.Semantics;
-using Xunit;
 
 public class PlatformFunctionRegistryTests
 {

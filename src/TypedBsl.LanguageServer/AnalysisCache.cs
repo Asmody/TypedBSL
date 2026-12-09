@@ -14,6 +14,14 @@ public sealed class AnalysisCache
 
     private readonly ConcurrentDictionary<Uri, Entry> _cache = new();
 
+    private readonly Func<string, IReadOnlyCollection<string>?>? _knownNames;
+
+    public AnalysisCache(
+        Func<string, IReadOnlyCollection<string>?>? knownNames = null)
+    {
+        _knownNames = knownNames;
+    }
+
     public TypeInfoProvider? GetOrCreate(
         Uri uri, DocumentStore.Entry doc, ProjectContext? project)
     {
@@ -22,7 +30,8 @@ public sealed class AnalysisCache
 
         if (doc.Ast is null) return null;
 
-        var provider = new TypeInfoProvider(doc.Ast, project: project);
+        var provider = new TypeInfoProvider(
+            doc.Ast, project: project, knownPlatformNames: _knownNames);
         _cache[uri] = new Entry(doc.Version, provider);
         return provider;
     }

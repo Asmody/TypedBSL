@@ -22,7 +22,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\TypedBsl.Cli\TypedBsl.Cli.csproj" />
-    <ProjectReference Include="..\..\src\TypedBsl.Compiler\TypedBsl.Compiler.csproj" />
+	  <ProjectReference Include="..\..\src\TypedBsl.Compiler\TypedBsl.Compiler.csproj" />
+	  <ProjectReference Include="..\..\src\TypedBsl.LanguageServer\TypedBsl.LanguageServer.csproj" />
   </ItemGroup>
 
 </Project>

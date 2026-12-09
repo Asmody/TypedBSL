@@ -1102,9 +1102,9 @@ public sealed class SemanticAnalyzer
             var platformName = NormalizeForPlatformLookup(objType);
             if (platformName is not null
                 && PlatformTypeRegistry.TryGet(platformName, out var pt)
-                && pt.Methods.TryGetValue(m.Member, out var platformMethodType))
+                && pt.Methods.TryGetValue(m.Member, out var platformMethod))
             {
-                return CheckFunctionCallArgs(platformMethodType, c.Arguments, scope, c.Span);
+                return CheckFunctionCallArgs(platformMethod.Type, c.Arguments, scope, c.Span);
             }
 
             var hasLambdaArg = HasLambdaArg(c);

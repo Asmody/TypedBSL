@@ -72,6 +72,37 @@ public sealed class ProjectLoader
         }
     }
 
+    /// <summary>
+    /// Корень проекта для файла: walk-up до первого маркера
+    /// (<c>typedbsl.json</c>, <c>Configuration.xml</c>, <c>.sln</c>, <c>.git</c>).
+    /// Fallback — директория файла (single-file).
+    /// </summary>
+    public string GetProjectRoot(Uri uri)
+    {
+        var manifestPath = FindManifest(uri.LocalPath);
+        if (manifestPath is not null)
+            return Path.GetDirectoryName(manifestPath)!;
+
+        var fileDir = Path.GetDirectoryName(uri.LocalPath);
+        if (fileDir is null) return Path.GetTempPath();
+
+        var dir = Path.GetFullPath(fileDir);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir, "Configuration.xml"))
+                || File.Exists(Path.Combine(dir, "Configuration.mdo"))
+                || Directory.Exists(Path.Combine(dir, ".git"))
+                || Directory.EnumerateFiles(dir, "*.sln").Any())
+            {
+                return dir;
+            }
+            var parent = Path.GetDirectoryName(dir);
+            if (parent == dir) break;
+            dir = parent;
+        }
+        return fileDir;
+    }
+
     // ───────────── internals ─────────────
 
     private static string? FindManifest(string filePath)

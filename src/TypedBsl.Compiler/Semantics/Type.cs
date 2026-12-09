@@ -145,14 +145,29 @@ public static class TypeConversion
     }
 
     /// <summary>
-    /// Парсит имя типа из внешнего источника (platform-functions.json).
-    /// "Любое" / "Any" → <see cref="Type.Unknown"/> (нет проверки).
-    /// Остальные имена — как в аннотациях (<see cref="MapNamed"/>).
+    /// Парсит имя типа из внешнего источника (platform-functions.json,
+    /// platform-types.json). <c>"Любое"</c> → <see cref="Type.Unknown"/>.
+    /// Union через <c>|</c>: <c>"СправочникСсылка.X | Неопределено"</c> →
+    /// <c>UnionType([RecordType(X), Undefined])</c>. Пустые сегменты
+    /// (trailing/leading <c>|</c>) игнорируются.
     /// </summary>
     public static Type FromName(string name)
     {
-        if (name == "Любое" || name == "Any")
-            return Type.Unknown;
+        if (string.IsNullOrEmpty(name)) return Type.Unknown;
+        if (name == "Любое" || name == "Any") return Type.Unknown;
+
+        if (name.Contains('|'))
+        {
+            var parts = name.Split('|')
+                .Select(p => p.Trim())
+                .Where(p => p.Length > 0)
+                .Select(FromName)
+                .ToArray();
+            return parts.Length == 0
+                ? Type.Unknown
+                : UnionType.Normalize(parts);
+        }
+
         return MapNamed(name);
     }
 }

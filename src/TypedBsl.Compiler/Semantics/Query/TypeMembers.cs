@@ -5,7 +5,11 @@ namespace TypedBsl.Compiler.Semantics.Query;
 public enum MemberKind { Field, Property, Method }
 
 /// <summary>Член типа для completion: имя, тип (для Method — <see cref="FunctionType"/>), вид.</summary>
-public sealed record MemberInfo(string Name, Type Type, MemberKind Kind);
+public sealed record MemberInfo(
+    string Name,
+    Type Type,
+    MemberKind Kind,
+    string? Signature = null);
 
 /// <summary>
 /// Члены типа для completion после <c>.</c>.
@@ -57,13 +61,23 @@ public static class TypeMembers
             yield return new MemberInfo(f.Name, f.Type, MemberKind.Field);
         if (rt.Methods is not null)
             foreach (var (name, type) in rt.Methods)
-                yield return new MemberInfo(name, type, MemberKind.Method);
+                yield return new MemberInfo(name, type, MemberKind.Method,
+                    Signature: BuildRecordMethodSignature(name, type));
+    }
+
+    private static string BuildRecordMethodSignature(string name, FunctionType ft)
+    {
+        var parts = ft.Parameters
+            .Select((p, i) => $"a{i}: {p}")
+            .ToList();
+        return $"{name}({string.Join(", ", parts)}): {ft.Return}";
     }
 
     private static IEnumerable<MemberInfo> PlatformMembersOf(string typeName)
     {
         if (!PlatformTypeRegistry.TryGet(typeName, out var pt)) yield break;
-        foreach (var (name, type) in pt.Methods)
-            yield return new MemberInfo(name, type, MemberKind.Method);
+        foreach (var (name, method) in pt.Methods)
+            yield return new MemberInfo(name, method.Type, MemberKind.Method,
+                Signature: method.Signature);
     }
 }

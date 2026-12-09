@@ -16,14 +16,24 @@ var server = await LanguageServer.From(options =>
         .WithServices(services =>
         {
             services.AddSingleton<DocumentStore>();
-            services.AddSingleton<AnalysisCache>();
+            services.AddSingleton<KnownPlatformNames>();
+            services.AddSingleton<AnalysisCache>(sp =>
+            {
+                var known = sp.GetRequiredService<KnownPlatformNames>();
+                return new AnalysisCache(rootName =>
+                {
+                    if (!known.IsKnownRoot(rootName)) return null;
+                    return known.GetNames(rootName);
+                });
+            });
             services.AddSingleton<ProjectLoader>();
             services.AddSingleton<DiagnosticsHandler>();
         })
         .WithHandler<TextDocumentSyncHandler>()
         .WithHandler<HoverHandler>()
         .WithHandler<CompletionHandler>()
-        .WithHandler<FoldingRangeHandler>();
+        .WithHandler<FoldingRangeHandler>()
+        .WithHandler<SignatureHelpHandler>();
 });
 
 await server.WaitForExit;

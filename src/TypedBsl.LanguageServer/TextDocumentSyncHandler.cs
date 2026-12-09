@@ -22,19 +22,21 @@ public sealed class TextDocumentSyncHandler : TextDocumentSyncHandlerBase
     private readonly AnalysisCache _cache;
     private readonly DiagnosticsHandler _diagnostics;
     private readonly ProjectLoader _loader;
-
-    private static readonly TextDocumentSelector TbslSelector =
-        TextDocumentSelector.ForPattern("**/*.tbsl");
+    private readonly KnownPlatformNames _knownNames;
 
     public TextDocumentSyncHandler(
         DocumentStore store, AnalysisCache cache, DiagnosticsHandler diagnostics,
-        ProjectLoader loader)
+        ProjectLoader loader, KnownPlatformNames knownNames)
     {
         _store = store;
         _cache = cache;
         _diagnostics = diagnostics;
         _loader = loader;
+        _knownNames = knownNames;
     }
+
+    private static readonly TextDocumentSelector TbslSelector =
+        TextDocumentSelector.ForPattern("**/*.tbsl");
 
     /// <summary>Full sync: на каждый didChange клиент присылает весь текст.
     /// Не virtual в базовом классе — поэтому без override.</summary>
@@ -45,6 +47,8 @@ public sealed class TextDocumentSyncHandler : TextDocumentSyncHandlerBase
         var uri = request.TextDocument.Uri.ToUri();
         var name = _loader.GetModuleName(uri);
         _store.Set(uri, request.TextDocument.Version ?? 0, request.TextDocument.Text, name);
+        // Lazy scan (только при первом didOpen, если ещё не сканировали).
+        _knownNames.EnsureInitialized(_loader.GetProjectRoot(uri), token);
         _cache.Invalidate(uri);
         _diagnostics.Schedule(uri);
         return Unit.Task;
@@ -57,6 +61,8 @@ public sealed class TextDocumentSyncHandler : TextDocumentSyncHandlerBase
         if (last is null) return Unit.Task;
         var name = _loader.GetModuleName(uri);
         _store.Set(uri, request.TextDocument.Version ?? 0, last.Text, name);
+        // Lazy scan (только при первом didOpen, если ещё не сканировали).
+        _knownNames.EnsureInitialized(_loader.GetProjectRoot(uri), token);
         _cache.Invalidate(uri);
         _diagnostics.Schedule(uri);
         return Unit.Task;
@@ -65,9 +71,7 @@ public sealed class TextDocumentSyncHandler : TextDocumentSyncHandlerBase
     public override Task<Unit> Handle(DidSaveTextDocumentParams request, CancellationToken token)
     {
         var uri = request.TextDocument.Uri.ToUri();
-        // На save — пересобрать ProjectContext (диск изменился) и
-        // переопубликовать diagnostics для всех открытых (cross-module
-        // зависимости могли сломаться/починиться).
+        _knownNames.UpdateFile(uri.LocalPath, token);
         _loader.Rebuild(uri);
         _cache.InvalidateAll();
         _diagnostics.ScheduleAll();
@@ -93,4 +97,11 @@ public sealed class TextDocumentSyncHandler : TextDocumentSyncHandlerBase
             Change = Change,
             Save = new SaveOptions { IncludeText = false },
         };
+
+    private string ProjectRootOf(Uri uri)
+    {
+        // Manifest walk-up; fallback — директория файла.
+        var dir = Path.GetDirectoryName(uri.LocalPath);
+        return dir ?? Path.GetTempPath();
+    }
 }

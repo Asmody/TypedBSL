@@ -3,6 +3,7 @@ using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Passes;
 using TypedBsl.Compiler.Compilation.Project;
 using TypedBsl.Compiler.Lowering;
+using TypedBsl.Compiler.Semantics.Platform;
 
 namespace TypedBsl.Compiler.Semantics.Query;
 
@@ -31,16 +32,23 @@ public sealed class TypeInfoProvider
 
     private readonly SemanticAnalyzer _analyzer;
     private readonly ModuleAst _module;
+    private readonly Func<string, IReadOnlyCollection<string>?>? _knownPlatformNames;
 
-    /// <summary>Диагностики: desugar + семантика на lowered AST.</summary>
     public IReadOnlyList<Diagnostic> Diagnostics { get; }
 
+    /// <param name="knownPlatformNames">
+    /// P2-11a: делегат «root name → известные имена» (Справочники → [...],
+    /// Документы → [...]). Передаётся из LSP-слоя (KnownPlatformNames).
+    /// <c>null</c> — без root completion (как сейчас).
+    /// </param>
     public TypeInfoProvider(
         ModuleAst module,
         bool strict = false,
         ProjectContext? project = null,
-        string? dispatcherModuleName = null)
+        string? dispatcherModuleName = null,
+        Func<string, IReadOnlyCollection<string>?>? knownPlatformNames = null)
     {
+        _knownPlatformNames = knownPlatformNames;
         var passCtx = new PassContext(
             strict, ModuleKind.Server, sourceText: null, project, dispatcherModuleName);
         var diags = new List<Diagnostic>();
@@ -73,6 +81,68 @@ public sealed class TypeInfoProvider
     }
 
     /// <summary>
+    /// Сигнатура платформенной функции/метода под cursor, либо <c>null</c>.
+    /// Работает для <c>CallExprAst</c>: <c>СтрДлина("x")</c> → сигнатура функции;
+    /// <c>arr.Добавить(x)</c> → сигнатура метода.
+    /// </summary>
+    public string? GetSignatureAtPosition(int line, int col)
+    {
+        var node = AstQuery.NodeAtPosition(_module, line, col)
+                ?? AstQuery.NodeAtPosition(_module, line, col - 1);
+        if (node is not CallExprAst call) return null;
+
+        // Глобальная функция: СтрДлина(...)
+        if (call.Target is IdentifierExprAst id
+            && PlatformFunctionRegistry.TryGet(id.Name, out var fn))
+            return fn.Signature;
+
+        // Метод: obj.Метод(...)
+        if (call.Target is MemberAccessExprAst m)
+        {
+            var scope = _analyzer.GetScopeAtPosition(_module, line, Math.Max(0, col - 1))
+                     ?? _analyzer.GetScopeAtPosition(_module, line, col);
+            if (scope is null) return null;
+
+            var objType = _analyzer.TypeOf(m.Target, scope);
+            if (objType is NamedType pnt && PlatformTypeFactory.IsPlatformRefType(pnt.QualifiedName)
+                && PlatformTypeFactory.ResolvePlatformType(pnt.QualifiedName) is { } resolved)
+                objType = resolved;
+
+            // User Record: генерим из FunctionType (имён параметров нет).
+            if (objType is RecordType rt)
+            {
+                var method = rt.GetMethod(m.Member);
+                if (method is not null)
+                {
+                    var parts = method.Parameters
+                        .Select((p, i) => $"a{i}: {p}");
+                    return $"{m.Member}({string.Join(", ", parts)}): {method.Return}";
+                }
+            }
+
+            // Platform-метод.
+            if (objType is not null
+                && NormalizePlatformName(objType) is { } pn
+                && PlatformTypeRegistry.TryGet(pn, out var pt)
+                && pt.Methods.TryGetValue(m.Member, out var pm))
+                return pm.Signature;
+        }
+
+        return null;
+    }
+
+    private static string? NormalizePlatformName(Type t) => t switch
+    {
+        ArrayType => "Массив",
+        MapType => "Соответствие",
+        StructType => "Структура",
+        NamedType nt => nt.QualifiedName,
+        RecordType rt when rt.Name.Contains('.') =>
+            rt.Name[(rt.Name.IndexOf('.') + 1)..],  // "СправочникСсылка.X" → уже RecordType, не сюда
+        _ => null,
+    };
+
+    /// <summary>
     /// Completion после <c>.</c>: <c>R.|X</c> или <c>R.X|</c> (cursor внутри
     /// member-access span).
     ///
@@ -98,6 +168,18 @@ public sealed class TypeInfoProvider
             _ => null,
         };
         if (baseExpr is null) return Array.Empty<MemberInfo>();
+
+        // P2-11a: `Справочники.` → имена из project scan (KnownPlatformNames).
+        // Передаётся через делегат из LSP-слоя (TypeInfoProvider в compiler —
+        // без dependency на LSP-класс).
+        if (baseExpr is IdentifierExprAst id
+            && _knownPlatformNames?.Invoke(id.Name) is { } known
+            && known is not null)
+        {
+            return known
+                .Select(n => new MemberInfo(n, Type.Unknown, MemberKind.Field))
+                .ToList();
+        }
 
         var scope = _analyzer.GetScopeAtPosition(_module, line, Math.Max(0, col - 1))
                  ?? _analyzer.GetScopeAtPosition(_module, line, col);
@@ -135,5 +217,97 @@ public sealed class TypeInfoProvider
             current = current.Parent;
         }
         return result;
+    }
+
+    /// <summary>
+    /// Signature help для вызова под cursor. <c>СтрДлина(|)</c>,
+    /// <c>СтрДлина("abc"|)</c>, <c>arr.Добавить(|)</c>.
+    /// Возвращает <c>null</c>, если cursor не в <c>CallExprAst</c>.
+    /// </summary>
+    public SignatureHelpData? GetSignatureHelpAtPosition(int line, int col)
+    {
+        var call = AstQuery.FindDeepestCallAtPosition(_module, line, col);
+        if (call is null) return null;
+
+        var activeParam = CountArgumentsBefore(call, line, col);
+        var scope = _analyzer.GetScopeAtPosition(_module, line, Math.Max(0, col - 1))
+                 ?? _analyzer.GetScopeAtPosition(_module, line, col);
+
+        return BuildSignatureHelp(call, activeParam, scope);
+    }
+
+    private SignatureHelpData? BuildSignatureHelp(
+        CallExprAst call, int activeParam, Scope? scope)
+    {
+        // Глобальная функция
+        if (call.Target is IdentifierExprAst id
+            && PlatformFunctionRegistry.TryGet(id.Name, out var fn))
+        {
+            var ps = fn.Params
+                .Select(p => new SignatureParameterInfo(p.Name, p.TypeName, p.IsOptional, p.Default))
+                .ToList();
+            return new SignatureHelpData(fn.Signature, ps, ClampActive(activeParam, ps.Count));
+        }
+
+        // Метод obj.М(...)
+        if (call.Target is MemberAccessExprAst m && scope is not null)
+        {
+            var objType = _analyzer.TypeOf(m.Target, scope);
+            if (objType is NamedType pnt && PlatformTypeFactory.IsPlatformRefType(pnt.QualifiedName)
+                && PlatformTypeFactory.ResolvePlatformType(pnt.QualifiedName) is { } resolved)
+                objType = resolved;
+
+            if (objType is RecordType rt)
+            {
+                var method = rt.GetMethod(m.Member);
+                if (method is not null)
+                {
+                    var ps = method.Parameters
+                        .Select((p, i) => new SignatureParameterInfo(
+                            $"a{i}", p.ToString(), false, null))
+                        .ToList();
+                    var sig = BuildRecordSignature(m.Member, method);
+                    return new SignatureHelpData(sig, ps, ClampActive(activeParam, ps.Count));
+                }
+            }
+
+            if (objType is not null
+                && NormalizePlatformName(objType) is { } pn
+                && PlatformTypeRegistry.TryGet(pn, out var pt)
+                && pt.Methods.TryGetValue(m.Member, out var pm))
+            {
+                var ps = pm.Params
+                    .Select(p => new SignatureParameterInfo(p.Name, p.TypeName, p.IsOptional, p.Default))
+                    .ToList();
+                return new SignatureHelpData(pm.Signature, ps, ClampActive(activeParam, ps.Count));
+            }
+        }
+
+        return null;
+    }
+
+    private static int CountArgumentsBefore(CallExprAst call, int line, int col)
+    {
+        var count = 0;
+        foreach (var arg in call.Arguments)
+        {
+            if (arg is null) continue;
+            if (arg.Span.EndLine < line
+                || (arg.Span.EndLine == line && arg.Span.EndColumn < col))
+                count++;
+            else
+                break;
+        }
+        return count;
+    }
+
+    private static int ClampActive(int active, int total)
+        => total == 0 ? 0 : Math.Min(active, total - 1);
+
+    private static string BuildRecordSignature(string name, FunctionType ft)
+    {
+        var parts = ft.Parameters
+            .Select((p, i) => $"a{i}: {p}");
+        return $"{name}({string.Join(", ", parts)}): {ft.Return}";
     }
 }

@@ -1,0 +1,156 @@
+{
+  "version": 2,
+  "types": [
+    {
+      "name": "Запрос",
+      "name_en": "Query",
+      "kind": "class",
+      "methods": [
+        { "name": "Выполнить", "name_en": "Execute",
+          "params": [], "return": "РезультатЗапроса" },
+        { "name": "УстановитьПараметр", "name_en": "SetParameter",
+          "params": [
+            { "name": "ИмяПараметра", "type": "Строка" },
+            { "name": "Значение", "type": "Любое" } ], "return": "Неопределено" },
+        { "name": "УстановитьТекст", "name_en": "SetText",
+          "params": [{ "name": "Текст", "type": "Строка" }], "return": "Неопределено" }
+      ],
+      "properties": { "Текст": "Строка" }
+    },
+    {
+      "name": "РезультатЗапроса",
+      "name_en": "QueryResult",
+      "kind": "class",
+      "methods": [
+        { "name": "Выбрать", "name_en": "Choose",
+          "params": [], "return": "ВыборкаИзРезультатаЗапроса" },
+        { "name": "Выгрузить", "name_en": "Unload",
+          "params": [], "return": "ТаблицаЗначений" }
+      ],
+      "properties": { "Пустой": "Булево" }
+    },
+    {
+      "name": "ВыборкаИзРезультатаЗапроса",
+      "name_en": "QueryResultSelection",
+      "kind": "class",
+      "methods": [
+        { "name": "Следующий", "name_en": "Next",
+          "params": [], "return": "Булево" },
+        { "name": "НайтиСледующий", "name_en": "FindNext",
+          "params": [{ "name": "Отбор", "type": "Структура" }], "return": "Булево" }
+      ],
+      "properties": {}
+    },
+    {
+      "name": "ТаблицаЗначений",
+      "name_en": "ValueTable",
+      "kind": "class",
+      "methods": [
+        { "name": "Добавить", "name_en": "Add",
+          "params": [], "return": "СтрокаТаблицыЗначений" },
+        { "name": "Выбрать", "name_en": "Choose",
+          "params": [], "return": "ВыборкаИзТаблицыЗначений" },
+        { "name": "Количество", "name_en": "Count",
+          "params": [], "return": "Число" },
+        { "name": "Найти", "name_en": "Find",
+          "params": [
+            { "name": "Значение", "type": "Любое" },
+            { "name": "Колонки", "type": "Любое" } ], "return": "Любое" },
+        { "name": "НайтиСтроки", "name_en": "FindRows",
+          "params": [{ "name": "Отбор", "type": "Структура" }], "return": "Массив" },
+        { "name": "Очистить", "name_en": "Clear",
+          "params": [], "return": "Неопределено" }
+      ],
+      "properties": {}
+    },
+    {
+      "name": "СтрокаТаблицыЗначений",
+      "name_en": "ValueTableRow",
+      "kind": "class",
+      "methods": [],
+      "properties": {}
+    },
+    {
+      "name": "ВыборкаИзТаблицыЗначений",
+      "name_en": "ValueTableSelection",
+      "kind": "class",
+      "methods": [
+        { "name": "Следующий", "name_en": "Next",
+          "params": [], "return": "Булево" },
+        { "name": "НайтиСледующий", "name_en": "FindNext",
+          "params": [{ "name": "Отбор", "type": "Структура" }], "return": "Булево" }
+      ],
+      "properties": {}
+    },
+    {
+      "name": "Массив",
+      "name_en": "Array",
+      "kind": "class",
+      "methods": [
+        { "name": "Добавить", "name_en": "Add",
+          "params": [{ "name": "Значение", "type": "Любое" }], "return": "Неопределено" },
+        { "name": "Вставить", "name_en": "Insert",
+          "params": [
+            { "name": "Индекс", "type": "Число" },
+            { "name": "Значение", "type": "Любое" } ], "return": "Неопределено" },
+        { "name": "Удалить", "name_en": "Delete",
+          "params": [{ "name": "Индекс", "type": "Число" }], "return": "Неопределено" },
+        { "name": "Получить", "name_en": "Get",
+          "params": [{ "name": "Индекс", "type": "Число" }], "return": "Любое" },
+        { "name": "Количество", "name_en": "Count",
+          "params": [], "return": "Число" },
+        { "name": "Найти", "name_en": "Find",
+          "params": [{ "name": "Значение", "type": "Любое" }], "return": "Число" },
+        { "name": "Очистить", "name_en": "Clear",
+          "params": [], "return": "Неопределено" }
+      ],
+      "properties": {}
+    },
+    {
+      "name": "Структура",
+      "name_en": "Structure",
+      "kind": "class",
+      "methods": [
+        { "name": "Вставить", "name_en": "Insert",
+          "params": [
+            { "name": "Ключ", "type": "Строка" },
+            { "name": "Значение", "type": "Любое" } ], "return": "Неопределено" },
+        { "name": "Удалить", "name_en": "Delete",
+          "params": [{ "name": "Ключ", "type": "Строка" }], "return": "Неопределено" },
+        { "name": "Свойство", "name_en": "Property",
+          "params": [{ "name": "ИмяСвойства", "type": "Строка" }], "return": "Булево" },
+        { "name": "Получить", "name_en": "Get",
+          "params": [{ "name": "ИмяСвойства", "type": "Строка" }], "return": "Любое" },
+        { "name": "Количество", "name_en": "Count",
+          "params": [], "return": "Число" },
+        { "name": "Ключи", "name_en": "GetKeys",
+          "params": [], "return": "Массив" },
+        { "name": "Значения", "name_en": "GetValues",
+          "params": [], "return": "Массив" },
+        { "name": "Очистить", "name_en": "Clear",
+          "params": [], "return": "Неопределено" }
+      ],
+      "properties": {}
+    },
+    {
+      "name": "Соответствие",
+      "name_en": "Map",
+      "kind": "class",
+      "methods": [
+        { "name": "Вставить", "name_en": "Insert",
+          "params": [
+            { "name": "Ключ", "type": "Любое" },
+            { "name": "Значение", "type": "Любое" } ], "return": "Неопределено" },
+        { "name": "Удалить", "name_en": "Delete",
+          "params": [{ "name": "Ключ", "type": "Любое" }], "return": "Неопределено" },
+        { "name": "Получить", "name_en": "Get",
+          "params": [{ "name": "Ключ", "type": "Любое" }], "return": "Любое" },
+        { "name": "Количество", "name_en": "Count",
+          "params": [], "return": "Число" },
+        { "name": "Очистить", "name_en": "Clear",
+          "params": [], "return": "Неопределено" }
+      ],
+      "properties": {}
+    }
+  ]
+}

@@ -4,17 +4,15 @@ using System.Text.Json.Serialization;
 namespace TypedBsl.Compiler.Semantics;
 
 /// <summary>
-/// Информация о платформенном типе 1С: методы и свойства. Загружается из
-/// embedded-ресурса <c>Semantics/platform-types.json</c>.
-///
-/// В MVP покрыты 8 базовых типов (Запрос, РезультатЗапроса, Выборка,
-/// ТаблицаЗначений, СтрокаТаблицыЗначений, Массив, Структура, Соответствие).
-/// Реквизиты конфигурации (Справочники.Номенклатура и т.п.) — не покрыты,
-/// требуют выгрузки конфигурации (P3).
+/// Информация о платформенном типе 1С (version 2): методы и свойства.
+/// Методы хранят <see cref="PlatformMethod"/> (Type + Params + Signature) — для LSP.
+/// <see cref="PlatformType.Methods"/> — словарь по имени, для type-checker и completion.
 /// </summary>
 public sealed record PlatformType(
     string Name,
-    IReadOnlyDictionary<string, FunctionType> Methods,
+    string? NameEn,
+    string Kind,
+    IReadOnlyDictionary<string, PlatformMethod> Methods,
     IReadOnlyDictionary<string, Type> Properties);
 
 public static class PlatformTypeRegistry
@@ -49,21 +47,52 @@ public static class PlatformTypeRegistry
         var result = new Dictionary<string, PlatformType>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in data.Types)
         {
-            var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+            var methods = new Dictionary<string, PlatformMethod>(StringComparer.OrdinalIgnoreCase);
             foreach (var m in entry.Methods)
             {
-                var paramTypes = m.Params.Select(TypeConversion.FromName).ToArray();
+                var ps = m.Params.Select(ParseParam).ToArray();
                 var returnType = TypeConversion.FromName(m.Return);
-                methods[m.Name] = new FunctionType(paramTypes, returnType);
+                var fnType = new FunctionType(ps.Select(p => p.Type).ToArray(), returnType);
+                var sig = BuildSignature(m.Name, ps, m.Return);
+                methods[m.Name] = new PlatformMethod(
+                    m.Name, m.NameEn, fnType, ps, m.Return, returnType, sig);
             }
 
             var props = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
             foreach (var kv in entry.Properties)
                 props[kv.Key] = TypeConversion.FromName(kv.Value);
 
-            result[entry.Name] = new PlatformType(entry.Name, methods, props);
+            result[entry.Name] = new PlatformType(
+                entry.Name, entry.NameEn, entry.Kind ?? "class", methods, props);
         }
         return result;
+    }
+
+    private static PlatformParameter ParseParam(ParamEntry e) => new(
+        Name: e.Name,
+        TypeName: e.Type,
+        Type: TypeConversion.FromName(e.Type),
+        IsOptional: e.Optional,
+        Default: e.Default,
+        IsVariadic: e.Variadic);
+
+    private static string BuildSignature(
+        string name, IReadOnlyList<PlatformParameter> ps, string returnTypeName)
+    {
+        var parts = new List<string>(ps.Count);
+        var hasVariadic = false;
+        foreach (var p in ps)
+        {
+            if (p.IsVariadic) { hasVariadic = true; continue; }
+            var s = $"{p.Name}: {p.TypeName}";
+            if (p.IsOptional)
+                s += " = " + (p.Default ?? "Неопределено");
+            parts.Add(s);
+        }
+        var paramList = string.Join(", ", parts);
+        if (hasVariadic)
+            paramList += (paramList.Length > 0 ? ", " : "") + "...";
+        return $"{name}({paramList}): {returnTypeName}";
     }
 
     private static Stream? OpenResource(System.Reflection.Assembly assembly)
@@ -94,6 +123,12 @@ public static class PlatformTypeRegistry
         [JsonPropertyName("name")]
         public string Name { get; set; } = "";
 
+        [JsonPropertyName("name_en")]
+        public string? NameEn { get; set; }
+
+        [JsonPropertyName("kind")]
+        public string? Kind { get; set; }
+
         [JsonPropertyName("methods")]
         public List<MethodEntry> Methods { get; set; } = new();
 
@@ -106,10 +141,31 @@ public static class PlatformTypeRegistry
         [JsonPropertyName("name")]
         public string Name { get; set; } = "";
 
+        [JsonPropertyName("name_en")]
+        public string? NameEn { get; set; }
+
         [JsonPropertyName("params")]
-        public List<string> Params { get; set; } = new();
+        public List<ParamEntry> Params { get; set; } = new();
 
         [JsonPropertyName("return")]
         public string Return { get; set; } = "";
+    }
+
+    private sealed class ParamEntry
+    {
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = "";
+
+        [JsonPropertyName("type")]
+        public string Type { get; set; } = "";
+
+        [JsonPropertyName("optional")]
+        public bool Optional { get; set; }
+
+        [JsonPropertyName("default")]
+        public string? Default { get; set; }
+
+        [JsonPropertyName("variadic")]
+        public bool Variadic { get; set; }
     }
 }

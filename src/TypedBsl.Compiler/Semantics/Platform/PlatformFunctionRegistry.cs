@@ -1,0 +1,156 @@
+﻿using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace TypedBsl.Compiler.Semantics;
+
+/// <summary>
+/// Встроенная таблица сигнатур платформенных функций 1С (version 2).
+/// Загружается из embedded-ресурса <c>Semantics/platform-functions.json</c>.
+///
+/// Формат 2: <c>params</c> — массив <c>{name, type, optional?, default?, variadic?}</c>.
+/// Union-типы (<c>"СправочникСсылка.X | Неопределено"</c>) парсятся через
+/// <see cref="TypeConversion.FromName"/>. <c>variadic</c> — на последнем параметре.
+/// <see cref="PlatformFunction.Type"/> сохранён для обратной совместимости с
+/// <c>SemanticAnalyzer.CheckFunctionCallArgs</c>; <see cref="Params"/>/
+/// <see cref="ReturnType"/>/<see cref="Signature"/> — для LSP.
+/// </summary>
+public static class PlatformFunctionRegistry
+{
+    private static readonly Dictionary<string, PlatformFunction> _functions = Load();
+
+    public static bool TryGet(string name, out PlatformFunction function)
+    {
+        if (_functions.TryGetValue(name, out var f))
+        {
+            function = f;
+            return true;
+        }
+        function = null!;
+        return false;
+    }
+
+    // ───────────── loading ─────────────
+
+    private static Dictionary<string, PlatformFunction> Load()
+    {
+        var assembly = typeof(PlatformFunctionRegistry).Assembly;
+        using var stream = OpenResource(assembly)
+            ?? throw new InvalidOperationException(
+                "Embedded resource 'platform-functions.json' not found. " +
+                $"Available: {string.Join(", ", assembly.GetManifestResourceNames())}");
+
+        var data = JsonSerializer.Deserialize<RegistryData>(stream)
+            ?? throw new InvalidOperationException(
+                "Failed to parse platform-functions.json.");
+
+        var result = new Dictionary<string, PlatformFunction>(StringComparer.OrdinalIgnoreCase);
+        foreach (var fn in data.Functions)
+        {
+            var ps = fn.Params.Select(ParseParam).ToArray();
+            var returnType = TypeConversion.FromName(fn.Return);
+            var fnType = new FunctionType(ps.Select(p => p.Type).ToArray(), returnType);
+            var variadic = ps.Length > 0 && ps[^1].IsVariadic;
+            var sig = BuildSignature(fn.Name, ps, fn.Return);
+
+            result[fn.Name] = new PlatformFunction(fnType, variadic, ps, fn.Return, returnType, sig);
+        }
+        return result;
+    }
+
+    private static PlatformParameter ParseParam(ParamEntry e) => new(
+        Name: e.Name,
+        TypeName: e.Type,
+        Type: TypeConversion.FromName(e.Type),
+        IsOptional: e.Optional,
+        Default: e.Default,
+        IsVariadic: e.Variadic);
+
+    private static string BuildSignature(
+        string name, IReadOnlyList<PlatformParameter> ps, string returnTypeName)
+    {
+        var parts = new List<string>(ps.Count);
+        var hasVariadic = false;
+        foreach (var p in ps)
+        {
+            if (p.IsVariadic) { hasVariadic = true; continue; }
+            var s = $"{p.Name}: {p.TypeName}";
+            if (p.IsOptional)
+                s += " = " + (p.Default ?? "Неопределено");
+            parts.Add(s);
+        }
+        var paramList = string.Join(", ", parts);
+        if (hasVariadic)
+            paramList += (paramList.Length > 0 ? ", " : "") + "...";
+        return $"{name}({paramList}): {returnTypeName}";
+    }
+
+    private static Stream? OpenResource(System.Reflection.Assembly assembly)
+    {
+        const string Expected = "TypedBsl.Compiler.Semantics.platform-functions.json";
+        var s = assembly.GetManifestResourceStream(Expected);
+        if (s is not null) return s;
+
+        var match = assembly.GetManifestResourceNames()
+            .FirstOrDefault(n => n.EndsWith(
+                "platform-functions.json", StringComparison.OrdinalIgnoreCase));
+        return match is null ? null : assembly.GetManifestResourceStream(match);
+    }
+
+    private sealed class RegistryData
+    {
+        [JsonPropertyName("version")]
+        public int Version { get; set; }
+
+        [JsonPropertyName("functions")]
+        public List<FunctionEntry> Functions { get; set; } = new();
+    }
+
+    private sealed class FunctionEntry
+    {
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = "";
+
+        [JsonPropertyName("name_en")]
+        public string? NameEn { get; set; }
+
+        [JsonPropertyName("params")]
+        public List<ParamEntry> Params { get; set; } = new();
+
+        [JsonPropertyName("return")]
+        public string Return { get; set; } = "";
+    }
+
+    private sealed class ParamEntry
+    {
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = "";
+
+        [JsonPropertyName("type")]
+        public string Type { get; set; } = "";
+
+        [JsonPropertyName("optional")]
+        public bool Optional { get; set; }
+
+        [JsonPropertyName("default")]
+        public string? Default { get; set; }
+
+        [JsonPropertyName("variadic")]
+        public bool Variadic { get; set; }
+    }
+}
+
+/// <summary>
+/// Запись в таблице платформенных функций: сигнатура + параметры + флаг variadic.
+/// <see cref="Type"/> — <see cref="FunctionType"/> для type-checker.
+/// <see cref="Variadic"/> — флаг «последний параметр повторяется»
+/// (для <c>CheckFunctionCallArgs</c>).
+/// <see cref="Signature"/> — готовая строка <c>"СтрДлина(Строка: Строка): Число"</c>
+/// для hover/completion detail.
+/// </summary>
+public sealed record PlatformFunction(
+    FunctionType Type,
+    bool Variadic,
+    IReadOnlyList<PlatformParameter> Params,
+    string ReturnTypeName,
+    Type ReturnType,
+    string Signature);

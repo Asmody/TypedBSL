@@ -23,15 +23,16 @@ public sealed class CompletionHandler : CompletionHandlerBase
     private readonly DocumentStore _store;
     private readonly AnalysisCache _cache;
     private readonly ProjectLoader _loader;
+    private readonly KnownPlatformNames _knownNames;
 
-    private static readonly TextDocumentSelector TbslSelector =
-        TextDocumentSelector.ForPattern("**/*.tbsl");
-
-    public CompletionHandler(DocumentStore store, AnalysisCache cache, ProjectLoader loader)
+    public CompletionHandler(
+        DocumentStore store, AnalysisCache cache, ProjectLoader loader,
+        KnownPlatformNames knownNames)
     {
         _store = store;
         _cache = cache;
         _loader = loader;
+        _knownNames = knownNames;
     }
 
     public override Task<CompletionList> Handle(
@@ -140,6 +141,14 @@ public sealed class CompletionHandler : CompletionHandlerBase
                 return null;
             }
 
+            // P2-11a: `Справочники.` / `Документы.` / `Перечисления.` в dummy-пути.
+            if (ma.Target is IdentifierExprAst id && _knownNames.IsKnownRoot(id.Name))
+            {
+                return _knownNames.GetNames(id.Name)
+                    .Select(n => new MemberInfo(n, TypedBsl.Compiler.Semantics.Type.Unknown, MemberKind.Field))
+                    .ToList();
+            }
+
             var scope = analyzer.GetScopeAtPosition(module, pos.Line + 1, dotCol);
             if (scope is null)
             {
@@ -181,9 +190,9 @@ public sealed class CompletionHandler : CompletionHandlerBase
                 MemberKind.Field => CompletionItemKind.Field,
                 _ => CompletionItemKind.Text,
             },
-            Detail = m.Kind == MemberKind.Method && m.Type is FunctionType ft
-                ? FormatSignature(ft)
-                : m.Type.ToString(),
+            // m.Signature — для Method (`Добавить(Значение: Любое): Неопределено`).
+            // Для Field — тип.
+            Detail = m.Signature ?? m.Type.ToString(),
         }).ToList();
         return new CompletionList(items);
     }
@@ -203,9 +212,6 @@ public sealed class CompletionHandler : CompletionHandlerBase
 
     private static CompletionList Empty() => new(Array.Empty<CompletionItem>());
 
-    private static string FormatSignature(FunctionType ft)
-        => $"({string.Join(", ", ft.Parameters)}) => {ft.Return}";
-
     private static char CharBefore(string source, int lspLine, int lspCol)
     {
         if (lspCol == 0) return '\0';
@@ -222,6 +228,6 @@ public sealed class CompletionHandler : CompletionHandlerBase
         return abs >= 0 && abs < source.Length ? source[abs] : '\0';
     }
 
-    private static string Truncate(string s, int len)
-        => s.Length <= len ? s : s[..len] + "...";
+    private static readonly TextDocumentSelector TbslSelector =
+        TextDocumentSelector.ForPattern("**/*.tbsl");
 }

@@ -33,11 +33,24 @@ public sealed class HoverHandler : HoverHandlerBase
         var provider = _cache.GetOrCreate(uri, doc, _loader.GetProject(uri));
         if (provider is null) return Task.FromResult<Hover?>(null);
 
-        // LSP: 0-based. Наш Span: Line 1-based, Column 0-based.
-        var type = provider.GetTypeAtPosition(
-            request.Position.Line + 1,
-            request.Position.Character);
+        var line = request.Position.Line + 1;
+        var col = request.Position.Character;
 
+        // Приоритет: сигнатура (для CallExpr) > тип.
+        var signature = provider.GetSignatureAtPosition(line, col);
+        if (signature is not null)
+        {
+            return Task.FromResult<Hover?>(new Hover
+            {
+                Contents = new MarkedStringsOrMarkupContent(new MarkupContent
+                {
+                    Kind = MarkupKind.Markdown,
+                    Value = $"```typedbsl\n{signature}\n```",
+                }),
+            });
+        }
+
+        var type = provider.GetTypeAtPosition(line, col);
         if (type is null) return Task.FromResult<Hover?>(null);
 
         return Task.FromResult<Hover?>(new Hover

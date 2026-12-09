@@ -29,8 +29,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Semantics\platform-functions.json" />
-    <EmbeddedResource Include="Semantics\platform-types.json" />
+    <EmbeddedResource Include="Semantics\Platform\platform-functions.json" />
+    <EmbeddedResource Include="Semantics\Platform\platform-types.json" />
   </ItemGroup>
 
 </Project>

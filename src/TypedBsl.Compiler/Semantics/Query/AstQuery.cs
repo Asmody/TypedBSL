@@ -204,4 +204,32 @@ public static class AstQuery
 
         _ => Array.Empty<AstNode>(),
     };
+
+    /// <summary>
+    /// Самый глубокий <see cref="CallExprAst"/>, содержащий (line, col).
+    /// Для signature help: cursor может быть после <c>(</c> или <c>,</c> — это
+    /// не узел AST, <see cref="NodeAtPosition"/> вернёт null или не-CallExpr.
+    /// Traversal ищет enclosing CallExpr. При нескольких (nested) — побеждает
+    /// самый глубокий (max StartColumn).
+    /// </summary>
+    public static CallExprAst? FindDeepestCallAtPosition(ModuleAst module, int line, int col)
+    {
+        CallExprAst? best = null;
+        WalkCalls(module, line, col, ref best);
+        return best;
+    }
+
+    private static void WalkCalls(AstNode node, int line, int col, ref CallExprAst? best)
+    {
+        if (node is CallExprAst c && SpanContains(c.Span, line, col))
+        {
+            if (best is null
+                || c.Span.Column > best.Span.Column
+                || (c.Span.Column == best.Span.Column
+                    && c.Span.Line > best.Span.Line))
+                best = c;
+        }
+        foreach (var child in ChildrenOf(node))
+            WalkCalls(child, line, col, ref best);
+    }
 }

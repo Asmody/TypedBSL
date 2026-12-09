@@ -344,9 +344,17 @@ public static class PlatformTypeFactory
 
     private static RecordType BuildEnumManager(string entityName)
     {
-        // Значения перечисления (Перечисления.X.Значение1) — из metadata (P2-12).
-        // Пока — пустой manager с HasUnknownFields: true (любой member → Unknown).
-        return EmptyPlatform($"ПеречислениеМенеджер.{entityName}");
+        var refSelf = new NamedType($"ПеречислениеСсылка.{entityName}");
+
+        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ПустаяСсылка"] = Fn(Array.Empty<Type>(), refSelf),
+        };
+
+        // Значения (Перечисления.X.Значение1) — metadata, P2-12.
+        // ПустаяСсылка — стандартный метод, работает без metadata.
+        return new RecordType($"ПеречислениеМенеджер.{entityName}",
+            Array.Empty<RecordField>(), methods, HasUnknownFields: true);
     }
 
     private static RecordType BuildEnumRef(string entityName)
