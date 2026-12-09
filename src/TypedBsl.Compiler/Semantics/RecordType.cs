@@ -15,7 +15,14 @@
 public sealed record RecordType(
     string Name,
     IReadOnlyList<RecordField> Fields,
-    IReadOnlyDictionary<string, FunctionType>? Methods = null) : Type
+    IReadOnlyDictionary<string, FunctionType>? Methods,
+    /// <summary>
+    /// <c>true</c> для платформенных типов (<c>СправочникСсылка.X</c> и т.п.):
+    /// у них есть пользовательские реквизиты, известные только из метаданных.
+    /// Неизвестные поля/методы → <c>Unknown</c> без диагностики (P2-11).
+    /// User Records — <c>false</c> (неизвестное поле = error).
+    /// </summary>
+    bool HasUnknownFields = false) : Type
 {
     public IReadOnlyDictionary<string, FunctionType> MethodsOrEmpty =>
         Methods ?? EmptyMethods;

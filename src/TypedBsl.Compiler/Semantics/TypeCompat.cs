@@ -1,3 +1,5 @@
+using TypedBsl.Compiler.Semantics.Platform;
+
 namespace TypedBsl.Compiler.Semantics;
 
 /// <summary>
@@ -16,6 +18,18 @@ public static class TypeCompat
     public static bool IsCompatible(Type target, Type value)
     {
         if (target is UnknownType || value is UnknownType) return true;
+        if (target == value) return true;
+
+        // P2-11/P4-21: NamedType("СправочникСсылка.X") → RecordType.
+        // Внутри BuildXxx используются NamedType-ссылки (без circular в кэше);
+        // в аннотации — RecordType (через MapNamed). IsCompatible должен
+        // нормализовать перед сравнением, иначе `RecordType == NamedType` = false.
+        if (target is NamedType tn && PlatformTypeFactory.IsPlatformRefType(tn.QualifiedName)
+            && PlatformTypeFactory.ResolvePlatformType(tn.QualifiedName) is { } tnResolved)
+            target = tnResolved;
+        if (value is NamedType vn && PlatformTypeFactory.IsPlatformRefType(vn.QualifiedName)
+            && PlatformTypeFactory.ResolvePlatformType(vn.QualifiedName) is { } vnResolved)
+            value = vnResolved;
         if (target == value) return true;
 
         // TypeVar с bound ковариантен своему bound'у:

@@ -66,7 +66,8 @@ public sealed class TypeInfoProvider
         // Читаем из таблицы типов (заполнена во время Analyze с правильным
         // expected-контекстом). Раньше вызывали TypeOf с null expected —
         // для лямбд давало (?) => ? вместо (Employee) => Boolean.
-        var node = AstQuery.NodeAtPosition(_module, line, col);
+        var node = AstQuery.NodeAtPosition(_module, line, col)
+                ?? AstQuery.NodeAtPosition(_module, line, col - 1);
         if (node is null) return null;
         return _analyzer.TryGetType(node.Span);
     }
@@ -86,13 +87,23 @@ public sealed class TypeInfoProvider
     /// </summary>
     public IReadOnlyList<MemberInfo> GetMemberCompletionsAtPosition(int line, int col)
     {
-        if (AstQuery.NodeAtPosition(_module, line, col) is not MemberAccessExprAst ma)
-            return Array.Empty<MemberInfo>();
+        var node = AstQuery.NodeAtPosition(_module, line, col)
+                ?? AstQuery.NodeAtPosition(_module, line, col - 1);
 
-        var scope = _analyzer.GetScopeAtPosition(_module, line, col);
+        ExprAst? baseExpr = node switch
+        {
+            MemberAccessExprAst ma => ma.Target,
+            CallExprAst { Arguments.Count: 0 } call => call.Target,
+            CallStmtAst { Call: CallExprAst { Arguments.Count: 0 } c } => c.Target,
+            _ => null,
+        };
+        if (baseExpr is null) return Array.Empty<MemberInfo>();
+
+        var scope = _analyzer.GetScopeAtPosition(_module, line, Math.Max(0, col - 1))
+                 ?? _analyzer.GetScopeAtPosition(_module, line, col);
         if (scope is null) return Array.Empty<MemberInfo>();
 
-        var baseType = _analyzer.TypeOf(ma.Target, scope);
+        var baseType = _analyzer.TypeOf(baseExpr, scope);
         return TypeMembers.MembersOf(baseType).ToList();
     }
 

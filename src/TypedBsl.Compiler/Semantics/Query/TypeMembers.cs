@@ -1,4 +1,6 @@
-﻿namespace TypedBsl.Compiler.Semantics.Query;
+﻿using TypedBsl.Compiler.Semantics.Platform;
+
+namespace TypedBsl.Compiler.Semantics.Query;
 
 public enum MemberKind { Field, Property, Method }
 
@@ -27,10 +29,27 @@ public static class TypeMembers
             new MemberInfo(kv.Key, kv.Value, MemberKind.Field)),
         ArrayType => PlatformMembersOf("Массив"),
         MapType => PlatformMembersOf("Соответствие"),
+        NamedType nt when PlatformTypeFactory.IsPlatformRefType(nt.QualifiedName) =>
+            PlatformTypeFactory.ResolvePlatformType(nt.QualifiedName) is { } prt
+                ? RecordMembers(prt)
+                : PlatformMembersOf(nt.QualifiedName),
         NamedType nt => PlatformMembersOf(nt.QualifiedName),
         TypeVarType tv when tv.Bound is not null => MembersOf(tv.Bound),
+        // Union с единственным non-primitive альтернативом (`T | Undefined`,
+        // `T | Null`) — completion показывает members T. Для `A | B` — пусто
+        // (intersection пуст, семантически неоднозначно).
+        UnionType ut => UnionSingleMember(ut),
         _ => Enumerable.Empty<MemberInfo>(),
     };
+
+    private static IEnumerable<MemberInfo> UnionSingleMember(UnionType ut)
+    {
+        var nonPrimitive = ut.Alternatives
+            .Where(a => a is not PrimitiveType { Kind: PrimitiveKind.Undefined or PrimitiveKind.Null })
+            .ToList();
+        if (nonPrimitive.Count != 1) return Enumerable.Empty<MemberInfo>();
+        return MembersOf(nonPrimitive[0]);
+    }
 
     private static IEnumerable<MemberInfo> RecordMembers(RecordType rt)
     {

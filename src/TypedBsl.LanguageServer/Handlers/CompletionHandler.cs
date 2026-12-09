@@ -1,9 +1,10 @@
 ﻿using OmniSharp.Extensions.LanguageServer.Protocol.Client.Capabilities;
 using OmniSharp.Extensions.LanguageServer.Protocol.Document;
 using OmniSharp.Extensions.LanguageServer.Protocol.Models;
+using TypedBsl.Compiler;
+using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Semantics;
 using TypedBsl.Compiler.Semantics.Query;
-using LspRange = OmniSharp.Extensions.LanguageServer.Protocol.Models.Range;
 
 namespace TypedBsl.LanguageServer;
 
@@ -36,19 +37,37 @@ public sealed class CompletionHandler : CompletionHandlerBase
     public override Task<CompletionList> Handle(
         CompletionParams request, CancellationToken token)
     {
+        try
+        {
+            return HandleCoreAsync(request, token);
+        }
+        catch (Exception)
+        {
+            return Task.FromResult(Empty());
+        }
+    }
+
+    private Task<CompletionList> HandleCoreAsync(
+        CompletionParams request, CancellationToken token)
+    {
         var uri = request.TextDocument.Uri.ToUri();
         var doc = _store.Get(uri);
-        if (doc?.Ast is null) return Task.FromResult(Empty());
+        if (doc is null) return Task.FromResult(Empty());
+
+        var before = CharBefore(doc.Source, request.Position.Line, request.Position.Character);
+
+        if (doc.Ast is null)
+        {
+            if (before != '.') return Task.FromResult(Empty());
+            var dummy = TryMembersWithDummy(doc, request.Position, uri);
+            return Task.FromResult(dummy is { Count: > 0 } ? ToCompletionList(dummy) : Empty());
+        }
 
         var provider = _cache.GetOrCreate(uri, doc, _loader.GetProject(uri));
         if (provider is null) return Task.FromResult(Empty());
 
-        // LSP: 0-based. Наш Span: Line 1-based, Column 0-based.
         var line = request.Position.Line + 1;
         var col = request.Position.Character;
-
-        // Контекст: символ перед cursor.
-        var before = CharBefore(doc.Source, request.Position.Line, request.Position.Character);
         IReadOnlyList<MemberInfo> members;
         if (before == '.')
         {
@@ -59,8 +78,100 @@ public sealed class CompletionHandler : CompletionHandlerBase
             members = provider.GetExpressionCompletionsAtPosition(line, col);
         }
 
-        if (members.Count == 0) return Task.FromResult(Empty());
+        return Task.FromResult(members.Count == 0 ? Empty() : ToCompletionList(members));
+    }
 
+    /// <summary>
+    /// Resolve: дообогащение completion-item после выбора.
+    /// Мы не используем (ResolveProvider = false) — detail/signature уже
+    /// в initial response. Abstract в базовом классе, поэтому no-op.
+    /// </summary>
+    public override Task<CompletionItem> Handle(
+        CompletionItem request, CancellationToken cancellationToken)
+        => Task.FromResult(request);
+
+    // ───────────── P4-21b: dummy-preprocess для incomplete code ─────────────
+
+    /// <summary>
+    /// Completion после `.` на incomplete source (`Справочники.`, `P.`).
+    /// Preprocess: дописать "Dummy" в позиции cursor, parse, построить
+    /// **raw** AST (без pipeline — быстро, `P.Dummy` не нужен desugar),
+    /// Analyze, найти MemberAccess, MembersOf.
+    ///
+    /// Cursor в patched source — на `D` (первый char `Dummy`), `.` на `col-1`.
+    /// <c>NodeAtPosition(line, col-1)</c> → <c>MemberAccess(Ident(P), "Dummy")</c>,
+    /// `.Target` = Ident(P), TypeOf → type.
+    /// </summary>
+    private IReadOnlyList<MemberInfo>? TryMembersWithDummy(
+        DocumentStore.Entry doc, Position pos, Uri uri)
+    {
+        try
+        {
+            var offset = OffsetOf(doc.Source, pos.Line, pos.Character);
+            if (offset > doc.Source.Length) offset = doc.Source.Length;
+
+            // `X.Dummy()` — валидный callStatement. Без `()` `X.Dummy;` — не
+            // statement (member access в expression-position), parse fail.
+            // С `()`: CallExpr(MemberAccess(X, "Dummy"), []), MemberAccess.Span
+            // = [X..Dummy], NodeAtPosition(dotCol) → MemberAccess (smallest-wins).
+            var patched = doc.Source[..offset] + "Dummy()" + doc.Source[offset..];
+            var parse = new BslParserService().Parse(patched);
+            if (!parse.Success)
+            {
+                return null;
+            }
+
+            var module = new AstBuilder().Build(parse.Tree);
+            var name = _loader.GetModuleName(uri);
+            if (!string.IsNullOrEmpty(name))
+                module = module with { ModuleName = name };
+
+            var analyzer = new SemanticAnalyzer(
+                strict: false, projectContext: _loader.GetProject(uri));
+            analyzer.Analyze(module);
+
+            // `.` в patched на pos.Character - 1 (cursor на D=pos.Character, `.` на -1).
+            var dotCol = pos.Character - 1;
+            if (dotCol < 0) return null;
+
+            var node = AstQuery.NodeAtPosition(module, pos.Line + 1, dotCol);
+            if (node is not MemberAccessExprAst ma)
+            {
+                return null;
+            }
+
+            var scope = analyzer.GetScopeAtPosition(module, pos.Line + 1, dotCol);
+            if (scope is null)
+            {
+                return null;
+            }
+
+            var baseType = analyzer.TypeOf(ma.Target, scope);
+            var members = TypeMembers.MembersOf(baseType).ToList();
+            return members;
+        }
+        catch
+        {
+            // Patched AST может бросить на null-узле — не падаем, fallback.
+            return null;
+        }
+    }
+
+    private static int OffsetOf(string source, int lspLine, int lspCol)
+    {
+        var offset = 0;
+        var curLine = 0;
+        foreach (var ch in source)
+        {
+            if (curLine == lspLine) break;
+            if (ch == '\n') curLine++;
+            offset++;
+        }
+        return offset + lspCol;
+    }
+
+    private static CompletionList ToCompletionList(IReadOnlyList<MemberInfo> members)
+    {
         var items = members.Select(m => new CompletionItem
         {
             Label = m.Name,
@@ -74,27 +185,19 @@ public sealed class CompletionHandler : CompletionHandlerBase
                 ? FormatSignature(ft)
                 : m.Type.ToString(),
         }).ToList();
-
-        return Task.FromResult(new CompletionList(items));
+        return new CompletionList(items);
     }
-
-    /// <summary>
-    /// Resolve: дообогащение completion-item после выбора.
-    /// Мы не используем (ResolveProvider = false) — detail/signature уже
-    /// в initial response. Abstract в базовом классе, поэтому no-op.
-    /// </summary>
-    public override Task<CompletionItem> Handle(
-        CompletionItem request, CancellationToken cancellationToken)
-        => Task.FromResult(request);
 
     protected override CompletionRegistrationOptions CreateRegistrationOptions(
         CompletionCapability capability, ClientCapabilities clientCapabilities)
-        => new()
+    {
+        return new()
         {
             DocumentSelector = TbslSelector,
             TriggerCharacters = new Container<string>(".", "<", "(", ","),
             ResolveProvider = false,
         };
+    }
 
     // ───────────── helpers ─────────────
 
@@ -118,4 +221,7 @@ public sealed class CompletionHandler : CompletionHandlerBase
         var abs = offset + lspCol - 1;
         return abs >= 0 && abs < source.Length ? source[abs] : '\0';
     }
+
+    private static string Truncate(string s, int len)
+        => s.Length <= len ? s : s[..len] + "...";
 }

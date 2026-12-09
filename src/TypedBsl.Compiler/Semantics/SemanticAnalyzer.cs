@@ -1,6 +1,7 @@
 using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation.Project;
+using TypedBsl.Compiler.Semantics.Platform;
 using TypedBsl.Compiler.Semantics.Query;
 using static TypedBsl.Compiler.Semantics.TypeCompat;
 
@@ -293,10 +294,33 @@ public sealed class SemanticAnalyzer
     {
         foreach (var stmt in block.Statements)
         {
-            if (!AstQuery.SpanContains(stmt.Span, line, col)) continue;
+            if (!AstQuery.SpanContains(stmt.Span, line, col))
+            {
+                // Preceding statements: accumulate implicit declarations
+                // (X = 5; без let — CheckAssignment неявно declare'ит X,
+                // но GetScopeAtPosition не прогоняет CheckStmt).
+                AccumulateImplicitDecls(stmt, scope);
+                continue;
+            }
             return WalkStmtToPosition(stmt, scope, line, col);
         }
         return scope;
+    }
+
+    /// <summary>
+    /// Обрабатывает statement **до** cursor: неявные объявления
+    /// (<c>X = 5;</c> где X ещё не в scope → <c>scope.TryDeclare(X, type)</c>).
+    /// Не эмитит диагностик, не рекурсирует в ветки (MVP: top-level assignments
+    /// в блоке; if/while-ветки — P5-19, кэш scope в Analyze).
+    /// </summary>
+    private void AccumulateImplicitDecls(StmtAst stmt, Scope scope)
+    {
+        if (stmt is AssignmentStmtAst { Target: IdentifierExprAst id } a
+            && scope.Lookup(id.Name) is null)
+        {
+            var t = TypeOf(a.Value, scope);
+            scope.TryDeclare(id.Name, t, SymbolKind.Variable);
+        }
     }
 
     private Scope WalkStmtToPosition(StmtAst stmt, Scope scope, int line, int col) => stmt switch
@@ -820,7 +844,27 @@ public sealed class SemanticAnalyzer
 
     private Type TypeOfMemberAccess(MemberAccessExprAst m, Scope scope)
     {
+        // P2-11: Справочники.X / Документы.X / Перечисления.X.
+        // Справочники — не переменная в scope, это platform-root; без этого
+        // TypeOf(Справочники) вернул бы Unknown и member access провалился.
+        if (m.Target is IdentifierExprAst { Name: var rootName }
+            && scope.Lookup(rootName) is null
+            && PlatformTypeFactory.IsManagerRoot(rootName))
+        {
+            var manager = PlatformTypeFactory.ResolveManager(rootName, m.Member);
+            if (manager is not null) return manager;
+        }
+
         var target = TypeOf(m.Target, scope);
+
+        // P2-11: NamedType("СправочникСсылка.X") — self-ref из кэша
+        // (внутри BuildXxx) или поле `Ссылка` manager'а. Разворачиваем
+        // в RecordType для member lookup.
+        if (target is NamedType pnt && PlatformTypeFactory.IsPlatformRefType(pnt.QualifiedName))
+        {
+            if (PlatformTypeFactory.ResolvePlatformType(pnt.QualifiedName) is { } resolved)
+                target = resolved;
+        }
 
         if (target is TypeVarType tv)
         {
@@ -847,6 +891,11 @@ public sealed class SemanticAnalyzer
         {
             var field = rt.GetField(m.Member);
             if (field is not null) return field.Type;
+
+            // P2-11: platform-type (HasUnknownFields: true) — поле может быть
+            // пользовательским реквизитом, известным только из metadata (P2-12).
+            // Unknown без диагностики.
+            if (rt.HasUnknownFields) return Type.Unknown;
 
             var msg = $"Record '{rt.Name}' has no field '{m.Member}'.";
             if (_strict) Error(MemberSpan(m), msg);
@@ -974,6 +1023,13 @@ public sealed class SemanticAnalyzer
         {
             var objType = TypeOf(m.Target, scope);
 
+            // P2-11: NamedType("СправочникСсылка.X") → RecordType.
+            if (objType is NamedType pnt && PlatformTypeFactory.IsPlatformRefType(pnt.QualifiedName))
+            {
+                if (PlatformTypeFactory.ResolvePlatformType(pnt.QualifiedName) is { } resolved)
+                    objType = resolved;
+            }
+
             // TypeVar: раскрываем bound для вызова метода/поля-функции на T
             if (objType is TypeVarType tv)
             {
@@ -1021,6 +1077,15 @@ public sealed class SemanticAnalyzer
                         return result;
                     }
                     Error(c.Span, $"Record field '{m.Member}' is not a function.");
+                    return Type.Unknown;
+                }
+
+                // P2-11: platform-type с HasUnknownFields — метод может быть
+                // пользовательским или из metadata (P2-12). Unknown без ошибки.
+                if (rt.HasUnknownFields)
+                {
+                    foreach (var a in c.Arguments)
+                        if (a is not null) TypeOf(a, scope);
                     return Type.Unknown;
                 }
 
@@ -1628,6 +1693,8 @@ public sealed class SemanticAnalyzer
     {
         ArrayType at => at.Element,
         MapType mt => mt.ElementType,
+        // P2-11: Справочники.X iterable → СправочникСсылка.X.
+        RecordType rt when PlatformTypeFactory.ElementTypeOfManager(rt.Name) is { } elem => elem,
         _ => Type.Unknown,
     };
 
@@ -2121,8 +2188,14 @@ public sealed class SemanticAnalyzer
     /// </summary>
     private RecordType? ResolveRecordType(string name, Scope scope, bool emitAmbiguityError = true)
     {
-        if (scope.Lookup(name)?.Type is RecordType local)
-            return local;
+        // Если имя есть в scope (переменная, параметр, функция) — это НЕ
+        // Record-call. Cross-module поиск не имеет смысла: имя занято.
+        // Без этой проверки `X.` (incompleteAccess → Call(X, [])) где X —
+        // локальная переменная, а в импортах есть Record X — даёт false
+        // error «Record 'X' must be created via 'Новый X(...)'».
+        var sym = scope.Lookup(name);
+        if (sym is not null)
+            return sym.Type as RecordType;
 
         if (_projectContext?.Symbols is null || _currentModuleName is null)
             return null;

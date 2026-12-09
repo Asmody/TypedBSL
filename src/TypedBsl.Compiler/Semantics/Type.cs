@@ -1,4 +1,5 @@
 using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Semantics.Platform;
 
 namespace TypedBsl.Compiler.Semantics;
 
@@ -124,16 +125,24 @@ public static class TypeConversion
         return MapNamed(name);
     }
 
-    private static Type MapNamed(string name) => name switch
+    private static Type MapNamed(string name)
     {
-        "Число" or "Number" => Type.Number,
-        "Строка" or "String" => Type.String,
-        "Булево" or "Boolean" => Type.Boolean,
-        "Дата" or "Date" => Type.Date,
-        "Неопределено" or "Undefined" => Type.Undefined,
-        "Null" => Type.Null,
-        _ => new NamedType(name),
-    };
+        // P2-11: СправочникСсылка.X, ДокументСсылка.X и т.п.
+        // Возвращают RecordType с standard-properties (HasUnknownFields: true).
+        var platform = PlatformTypeFactory.ResolvePlatformType(name);
+        if (platform is not null) return platform;
+
+        return name switch
+        {
+            "Число" or "Number" => Type.Number,
+            "Строка" or "String" => Type.String,
+            "Булево" or "Boolean" => Type.Boolean,
+            "Дата" or "Date" => Type.Date,
+            "Неопределено" or "Undefined" => Type.Undefined,
+            "Null" => Type.Null,
+            _ => new NamedType(name),
+        };
+    }
 
     /// <summary>
     /// Парсит имя типа из внешнего источника (platform-functions.json).
