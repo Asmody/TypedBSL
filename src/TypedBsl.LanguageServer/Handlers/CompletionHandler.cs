@@ -181,18 +181,38 @@ public sealed class CompletionHandler : CompletionHandlerBase
 
     private static CompletionList ToCompletionList(IReadOnlyList<MemberInfo> members)
     {
-        var items = members.Select(m => new CompletionItem
+        var items = members.Select(m =>
         {
-            Label = m.Name,
-            Kind = m.Kind switch
+            var isMethod = m.Kind == MemberKind.Method;
+            var hasParams = isMethod && m.Type is FunctionType { Parameters.Count: > 0 };
+            var insertText = isMethod
+                ? (hasParams ? $"{m.Name}($0)" : $"{m.Name}()")
+                : m.Name;
+
+            return new CompletionItem
             {
-                MemberKind.Method => CompletionItemKind.Method,
-                MemberKind.Field => CompletionItemKind.Field,
-                _ => CompletionItemKind.Text,
-            },
-            // m.Signature — для Method (`Добавить(Значение: Любое): Неопределено`).
-            // Для Field — тип.
-            Detail = m.Signature ?? m.Type.ToString(),
+                Label = m.Name,
+                Kind = m.Kind switch
+                {
+                    MemberKind.Method => CompletionItemKind.Method,
+                    MemberKind.Field => CompletionItemKind.Field,
+                    _ => CompletionItemKind.Text,
+                },
+                Detail = m.Signature ?? m.Type.ToString(),
+                InsertText = insertText,
+                InsertTextFormat = isMethod
+                    ? InsertTextFormat.Snippet
+                    : InsertTextFormat.PlainText,
+                // После вставки сниппета программно не приходит LSP-триггер `(` —
+                // просим VS Code принудительно показать signature help.
+                Command = isMethod && hasParams
+                    ? new Command
+                    {
+                        Name = "editor.action.triggerParameterHints",
+                        Title = "Trigger parameter hints",
+                    }
+                    : null,
+            };
         }).ToList();
         return new CompletionList(items);
     }
