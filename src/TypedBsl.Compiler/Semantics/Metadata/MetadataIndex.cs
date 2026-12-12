@@ -117,6 +117,44 @@ public sealed class MetadataIndex
             return rgResult;
         }
 
+        // P2-12c: менеджер регистра — база из PlatformTypeRegistry +
+        // entity-specific создатели. PlatformTypeRegistry.Load уже завершён
+        // к моменту Enrich (вызывается из SemanticAnalyzer после Load),
+        // рекурсии нет.
+        if (prefix is "РегистрСведенийМенеджер" or "РегистрНакопленияМенеджер")
+        {
+            var regKind = prefix == "РегистрСведенийМенеджер" ? "РегистрСведений" : "РегистрНакопления";
+            if (!_byKindName.TryGetValue($"{regKind}.{entityName}", out _)) return null;
+
+            var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+            var fields = new List<RecordField>();
+
+            if (PlatformTypeRegistry.TryGet($"{regKind}Менеджер", out var baseType))
+            {
+                foreach (var (name, m) in baseType.Methods)
+                    methods[name] = m.Type;
+                foreach (var (name, t) in baseType.Properties)
+                    fields.Add(new RecordField(name, t));
+            }
+
+            // Entity-specific создатели (возвращают NamedType, разворачиваются
+            // повторным Enrich через EnrichWithMetadata).
+            methods["СоздатьНаборЗаписей"] = new FunctionType(
+                Array.Empty<Type>(),
+                new NamedType($"{regKind}НаборЗаписей.{entityName}"));
+            methods["СоздатьКлючЗаписи"] = new FunctionType(
+                Array.Empty<Type>(),
+                new NamedType($"{regKind}КлючЗаписи.{entityName}"));
+
+            var regResult = new RecordType(
+                $"{prefix}.{entityName}",
+                fields,
+                methods,
+                HasUnknownFields: true);
+            _enrichedCache[qualifiedName] = regResult;
+            return regResult;
+        }
+
         // ПеречислениеМенеджер.X — значения как fields.
         if (prefix.Equals("ПеречислениеМенеджер", StringComparison.OrdinalIgnoreCase))
         {
@@ -169,7 +207,6 @@ public sealed class MetadataIndex
         // Только Object: ДокументОбъект.X / СправочникОбъект.X — имеют .Товары.
         if (kind is null)
         {
-            // Fallback для Ref/Выборка: обогащаем только реквизитами, без ТЧ.
             var kindForRef = prefix switch
             {
                 "СправочникСсылка" or "СправочникВыборка" => "Catalog",
@@ -185,6 +222,21 @@ public sealed class MetadataIndex
                     continue;
                 refMerged.Add(new RecordField(attr.Name, attr.Type));
             }
+
+            // P2-12b: `Ссылка.X.Товары` на сервере — неявный запрос. Тип тот же
+            // TableType, что у Объекта. На клиенте — runtime error, но это
+            // ограничение execution context, не типов.
+            var refTypePrefix = kindForRef == "Document" ? "Документ" : "Справочник";
+            var refOwnerRef = new NamedType($"{refTypePrefix}Ссылка.{entityName}");
+            foreach (var ts in refEntity.TabularSectionsOrEmpty)
+            {
+                if (refMerged.Any(f => f.Name.Equals(ts.Name, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                var tsType = BuildTabularSectionType(
+                    refTypePrefix, entityName, ts, refOwnerRef);
+                refMerged.Add(new RecordField(ts.Name, tsType));
+            }
+
             var refResult = wildcard with { Fields = refMerged, HasUnknownFields = false };
             _enrichedCache[qualifiedName] = refResult;
             return refResult;
@@ -202,48 +254,13 @@ public sealed class MetadataIndex
 
         // P2-12b: ТЧ как inline TableType в Fields объекта.
         // RowType — стандартные НомерСтроки, Ссылка + колонки ТЧ.
-        var refPrefix = kind == "Document" ? "ДокументСсылка" : "СправочникСсылка";
-        var ownerRef = new NamedType($"{refPrefix}.{entityName}");
+        var kindPrefix = kind == "Document" ? "Документ" : "Справочник";
+        var ownerRef = new NamedType($"{kindPrefix}Ссылка.{entityName}");
         foreach (var ts in entity.TabularSectionsOrEmpty)
         {
             if (merged.Any(f => f.Name.Equals(ts.Name, StringComparison.OrdinalIgnoreCase)))
                 continue;
-
-            var tsColumns = ts.Columns
-                .Select(c => new RecordField(c.Name, c.Type))
-                .ToList();
-
-            var rowFields = new List<RecordField>
-            {
-                new("НомерСтроки", Type.Number),
-                new("Ссылка", ownerRef),
-            };
-            rowFields.AddRange(tsColumns);
-
-            var rowType = new RecordType(
-                $"СтрокаТаблицы.{entityName}.{ts.Name}",
-                rowFields,
-                new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase),
-                HasUnknownFields: false);
-
-            var tsMethods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Добавить"] = new FunctionType(Array.Empty<Type>(), rowType),
-                ["Очистить"] = new FunctionType(Array.Empty<Type>(), Type.Undefined),
-                ["Количество"] = new FunctionType(Array.Empty<Type>(), Type.Number),
-                ["Выгрузить"] = new FunctionType(Array.Empty<Type>(),
-                    new ArrayType(rowType)),
-                ["Найти"] = new FunctionType(new[] { Type.Unknown, Type.Unknown }, rowType),
-                ["НайтиСтроки"] = new FunctionType(new[] { Type.Unknown },
-                    new ArrayType(rowType)),
-            };
-
-            var tsType = new TableType(
-                $"ТабличнаяЧасть.{entityName}.{ts.Name}",
-                tsColumns,
-                tsMethods,
-                rowType);
-
+            var tsType = BuildTabularSectionType(kindPrefix, entityName, ts, ownerRef);
             merged.Add(new RecordField(ts.Name, tsType));
         }
 
@@ -274,5 +291,50 @@ public sealed class MetadataIndex
             ? "InformationRegister"
             : "AccumulationRegister";
         return (kind, isKey);
+    }
+
+    /// <summary>
+    /// P2-12b: TableType + RowType для табличной части.
+    /// <paramref name="kindPrefix"/> — "Документ" / "Справочник" (для имён).
+    /// RowType.Name = "ДокументТабличнаяЧастьСтрока.X.TS" (стандарт 1С).
+    /// TableType.Name = "ДокументТабличнаяЧасть.X.TS".
+    /// </summary>
+    private static TableType BuildTabularSectionType(
+        string kindPrefix, string entityName, MetadataTabularSection ts, Type ownerRef)
+    {
+        var tsColumns = ts.Columns
+            .Select(c => new RecordField(c.Name, c.Type))
+            .ToList();
+
+        var rowFields = new List<RecordField>
+        {
+            new("НомерСтроки", Type.Number),
+            new("Ссылка", ownerRef),
+        };
+        rowFields.AddRange(tsColumns);
+
+        var rowType = new RecordType(
+            $"{kindPrefix}ТабличнаяЧастьСтрока.{entityName}.{ts.Name}",
+            rowFields,
+            new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase),
+            HasUnknownFields: false);
+
+        var tsMethods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Добавить"] = new FunctionType(Array.Empty<Type>(), rowType),
+            ["Очистить"] = new FunctionType(Array.Empty<Type>(), Type.Undefined),
+            ["Количество"] = new FunctionType(Array.Empty<Type>(), Type.Number),
+            ["Выгрузить"] = new FunctionType(Array.Empty<Type>(),
+                new ArrayType(rowType)),
+            ["Найти"] = new FunctionType(new[] { Type.Unknown, Type.Unknown }, rowType),
+            ["НайтиСтроки"] = new FunctionType(new[] { Type.Unknown },
+                new ArrayType(rowType)),
+        };
+
+        return new TableType(
+            $"{kindPrefix}ТабличнаяЧасть.{entityName}.{ts.Name}",
+            tsColumns,
+            tsMethods,
+            rowType);
     }
 }

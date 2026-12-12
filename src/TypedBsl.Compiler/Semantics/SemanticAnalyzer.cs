@@ -1720,10 +1720,22 @@ public sealed class SemanticAnalyzer
     /// </summary>
     private Type EnrichWithMetadata(Type wildcard)
     {
-        if (wildcard is not RecordType rt) return wildcard;
         var metadata = _projectContext?.Metadata;
         if (metadata is null) return wildcard;
-        return metadata.Enrich(rt.Name, rt) ?? wildcard;
+
+        if (wildcard is RecordType rt)
+            return metadata.Enrich(rt.Name, rt) ?? wildcard;
+
+        if (wildcard is NamedType nt)
+        {
+            var stub = new RecordType(
+                nt.QualifiedName,
+                Array.Empty<RecordField>(),
+                new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase),
+                HasUnknownFields: true);
+            return metadata.Enrich(nt.QualifiedName, stub) ?? wildcard;
+        }
+        return wildcard;
     }
 
     /// <summary>

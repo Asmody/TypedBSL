@@ -87,6 +87,16 @@ public static class PlatformTypeFactory
         if (string.IsNullOrEmpty(rest)) return null;
         if (!IsPlatformPrefix(prefix)) return null;
 
+        // ТЧ: "ДокументТабличнаяЧасть.X.Y" — 2 точки, последний сегмент Y.
+        if (prefix is "ДокументТабличнаяЧасть" or "СправочникТабличнаяЧасть")
+        {
+            var lastDot = rest.LastIndexOf('.');
+            if (lastDot <= 0) return null;
+            // rest = "X.Y" → entityName = "X", tsName = "Y"
+            return _cache.GetOrAdd(qualifiedName, _ =>
+                BuildTabularSection(prefix, rest[..lastDot], rest[(lastDot + 1)..]));
+        }
+
         // Обычный: "СправочникСсылка.X" — 1 точка.
         return _cache.GetOrAdd(qualifiedName, _ => BuildPlatformType(prefix, rest));
     }
@@ -136,6 +146,8 @@ public static class PlatformTypeFactory
             "документобъект" => BuildDocumentObject(entityName),
             "документвыборка" => BuildDocumentSelection(entityName),
             "перечислениессылка" => BuildEnumRef(entityName),
+            "регистрсведенийменеджер" => EmptyPlatform($"{prefix}.{entityName}"),
+            "регистрнакопленияменеджер" => EmptyPlatform($"{prefix}.{entityName}"),
             _ => EmptyPlatform($"{prefix}.{entityName}"),
         };
 
@@ -396,6 +408,52 @@ public static class PlatformTypeFactory
 
         return new RecordType($"{prefix}.{entityName}.{tsName}",
             Array.Empty<RecordField>(), methods, HasUnknownFields: true);
+    }
+
+    /// <summary>
+    /// P2-12c: менеджер регистра — копия методов из общего
+    /// "РегистрСведенийМенеджер" / "РегистрНакопленияМенеджер" (из
+    /// platform-types.json) + entity-specific СоздатьНаборЗаписей / СоздатьКлючЗаписи.
+    ///
+    /// Return-типы создателей — NamedType, разворачивается через
+    /// MetadataIndex.Enrich (в SemanticAnalyzer.EnrichWithMetadata stub).
+    /// </summary>
+    private static RecordType BuildRegisterManager(
+        string prefix, string entityName, string regKind)
+    {
+        var fullName = $"{prefix}.{entityName}";
+
+        // Хардкод стандартных методов менеджера регистра. Копирование из
+        // PlatformTypeRegistry.TryGet невозможно: BuildRegisterManager
+        // вызывается из TypeConversion.FromName внутри PlatformTypeRegistry.Load()
+        // → _types ещё не инициализирован → TypeInitializationException.
+        //
+        // Generic-класс "РегистрСведенийМенеджер" (без .X) по-прежнему доступен
+        // через PlatformTypeRegistry — если пользователь напишет
+        // `X: РегистрСведенийМенеджер`, получит правильный тип.
+        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Выбрать"] = new FunctionType(new[] { Type.Unknown }, Type.Unknown),
+            ["Записать"] = new FunctionType(new[] { Type.Unknown }, Type.Undefined),
+            ["ЗаписатьНабор"] = new FunctionType(new[] { Type.Unknown }, Type.Undefined),
+            ["Удалить"] = new FunctionType(new[] { Type.Unknown }, Type.Undefined),
+            ["МенеджерЗаписи"] = new FunctionType(Array.Empty<Type>(), Type.Unknown),
+            ["ПрочитатьЗапись"] = new FunctionType(
+                new[] { Type.Unknown, Type.Unknown }, Type.Boolean),
+            ["ЗаписатьЗапись"] = new FunctionType(
+                new[] { Type.Unknown, Type.Unknown }, Type.Undefined),
+        };
+        var fields = new List<RecordField>();
+
+        // Entity-specific создатели.
+        methods["СоздатьНаборЗаписей"] = new FunctionType(
+            Array.Empty<Type>(),
+            new NamedType($"{regKind}НаборЗаписей.{entityName}"));
+        methods["СоздатьКлючЗаписи"] = new FunctionType(
+            Array.Empty<Type>(),
+            new NamedType($"{regKind}КлючЗаписи.{entityName}"));
+
+        return new RecordType(fullName, fields, methods, HasUnknownFields: true);
     }
 
     private static FunctionType Fn(IReadOnlyList<Type> ps, Type ret) => new(ps, ret);

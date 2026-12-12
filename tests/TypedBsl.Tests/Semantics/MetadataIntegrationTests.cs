@@ -461,4 +461,57 @@ public class MetadataIntegrationTests
         // HasUnknownFields: true → ошибки нет. Тест — smoke на отсутствие падения.
         Assert.DoesNotContain(diags, d => d.Message.Contains("internal"));
     }
+
+    [Fact]
+    public void DocumentRef_TabularSection_Accessible()
+    {
+        // З.Товары где З: ДокументСсылка.ЗаказКлиента — TableType.
+        var diags = AnalyzeWithMetadata("""
+    Функция F(З: ДокументСсылка.ЗаказКлиента): Число
+        Возврат З.Товары.Количество();
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void DocumentRef_TabularSection_ForEach_Typed()
+    {
+        // Для Каждого Стр Из З.Товары → Стр: RowType, Стр.Номенклатура, Стр.Цена.
+        var diags = AnalyzeWithMetadata("""
+    Функция F(З: ДокументСсылка.ЗаказКлиента): Число
+        Сумма: Число = 0;
+        Для Каждого Стр Из З.Товары Цикл
+            Сумма = Сумма + Стр.Цена;
+        КонецЦикла;
+        Возврат Сумма;
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Register_Manager_СоздатьНаборЗаписей_ReturnsRecordSet()
+    {
+        var diags = AnalyzeWithMetadata("""
+    Функция F(): Число
+        Набор = РегистрыСведений.ЦеныНоменклатуры.СоздатьНаборЗаписей();
+        Возврат 0;
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Register_Manager_Выбрать_ReturnsSomething()
+    {
+        // Не падает, return type — что в JSON. Типизация Выборки — P2-12d.
+        var diags = AnalyzeWithMetadata("""
+    Функция F(): Булево
+        А = РегистрыСведений.ЦеныНоменклатуры.Выбрать();
+        Возврат А <> Неопределено;
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
 }
