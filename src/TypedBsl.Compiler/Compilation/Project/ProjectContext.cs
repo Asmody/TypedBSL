@@ -26,6 +26,8 @@ public sealed class ProjectContext
 
     /// <summary>Единый symbol table; устанавливается <see cref="Compilation.Passes.BuildProjectSymbolsPass"/>.</summary>
     public ProjectSymbolTable? Symbols { get; private set; }
+    public Semantics.Metadata.MetadataIndex? Metadata { get; private set; }
+    public void SetMetadata(Semantics.Metadata.MetadataIndex metadata) => Metadata = metadata;
 
     public ProjectContext(bool isStrict, string manifestDirectory)
     {

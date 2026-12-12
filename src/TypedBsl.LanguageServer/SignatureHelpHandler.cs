@@ -54,57 +54,11 @@ public sealed class SignatureHelpHandler : SignatureHelpHandlerBase
         var line = request.Position.Line + 1;
         var col = request.Position.Character;
 
-        // ast valid: обычный путь.
-        if (doc.Ast is not null)
-        {
-            var provider = _cache.GetOrCreate(uri, doc, _loader.GetProject(uri));
-            if (provider is null) return null;
-            var data = provider.GetSignatureHelpAtPosition(line, col);
-            if (data is not null) return ToLsp(data);
-        }
+        var provider = _cache.GetOrCreate(uri, doc, _loader.GetProject(uri));
+        if (provider is null) return null;
 
-        // ast null (incomplete): дописать `)` в cursor, parse.
-        return TrySignatureHelpWithDummy(doc, request.Position, uri);
-    }
-
-    private LspSignatureHelp? TrySignatureHelpWithDummy(
-        DocumentStore.Entry doc, Position pos, Uri uri)
-    {
-        try
-        {
-            var offset = OffsetOf(doc.Source, pos.Line, pos.Character);
-            if (offset > doc.Source.Length) offset = doc.Source.Length;
-
-            var patched = doc.Source[..offset] + ")" + doc.Source[offset..];
-            var parse = new BslParserService().Parse(patched);
-            if (!parse.Success) return null;
-
-            var module = new AstBuilder().Build(parse.Tree);
-            var name = _loader.GetModuleName(uri);
-            if (!string.IsNullOrEmpty(name))
-                module = module with { ModuleName = name };
-
-            var provider = new TypeInfoProvider(module, project: _loader.GetProject(uri));
-            var data = provider.GetSignatureHelpAtPosition(pos.Line + 1, pos.Character);
-            return data is null ? null : ToLsp(data);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static int OffsetOf(string source, int lspLine, int lspCol)
-    {
-        var offset = 0;
-        var curLine = 0;
-        foreach (var ch in source)
-        {
-            if (curLine == lspLine) break;
-            if (ch == '\n') curLine++;
-            offset++;
-        }
-        return offset + lspCol;
+        var data = provider.GetSignatureHelpAtPosition(line, col);
+        return data is null ? null : ToLsp(data);
     }
 
     private static LspSignatureHelp ToLsp(SignatureHelpData d)

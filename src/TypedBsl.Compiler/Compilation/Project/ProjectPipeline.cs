@@ -42,6 +42,10 @@ public sealed class ProjectPipeline
         if (HasErrors(load.Diagnostics))
             return new ProjectPipelineResult(Array.Empty<CompiledModule>(), allDiags);
 
+        var metadata = new LoadMetadataPass().Run(ctx);
+        allDiags.AddRange(metadata.Diagnostics);
+        // Metadata — не error, если Configuration.xml нет (single-file/тестовый).
+
         var validate = new ValidateImportsPass().Run(ctx);
         allDiags.AddRange(validate.Diagnostics);
         if (HasErrors(validate.Diagnostics))

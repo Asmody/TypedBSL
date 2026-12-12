@@ -30,19 +30,10 @@ public sealed class AnalysisCache
 
         if (doc.Ast is null) return null;
 
-        try
-        {
-            var provider = new TypeInfoProvider(
-                doc.Ast, project: project, knownPlatformNames: _knownNames);
-            _cache[uri] = new Entry(doc.Version, provider);
-            return provider;
-        }
-        catch
-        {
-            // QueryPipeline (Let/Ufcs/Match desugar) или Analyze упали на
-            // битом AST — fallback на dummy-path в completion, без кэша.
-            return null;
-        }
+        var provider = new TypeInfoProvider(
+            doc.Ast, project: project, knownPlatformNames: _knownNames);
+        _cache[uri] = new Entry(doc.Version, provider);
+        return provider;
     }
 
     public void Invalidate(Uri uri) => _cache.TryRemove(uri, out _);

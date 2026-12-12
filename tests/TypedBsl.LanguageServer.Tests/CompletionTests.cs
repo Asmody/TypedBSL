@@ -170,4 +170,72 @@ public class CompletionTests
         var list = await h.CompletionAtAsync(1, 12);
         Assert.Empty(Labels(list));
     }
+
+    [Fact]
+    public void Diagnostics_Both_ParseError_And_SemanticError()
+    {
+        var h = new LspTestHarness();
+        h.Open("""
+    Функция F()
+        Г: Абракадабра = "";
+        Е = Выбор А
+    КонецФункции
+    """);
+        var doc = h.Store.Get(h.Uri)!;
+        var provider = h.Cache.GetOrCreate(h.Uri, doc, null);
+        var merged = TypedBsl.LanguageServer.DiagnosticsHandler.MergeDiagnostics(doc, provider);
+        Assert.Contains(merged, d => d.Message.Contains("Unknown type"));
+        Assert.Contains(merged, d => d.Message.Contains("no viable") || doc.ParseErrors.Count > 0);
+    }
+
+    [Fact]
+    public async Task Completion_In_LetStmt_Initializer_Incomplete()
+    {
+        var h = new LspTestHarness(knownPlatformNames: name =>
+            string.Equals(name, "Справочники", StringComparison.OrdinalIgnoreCase)
+                ? new[] { "Номенклатура" }
+                : null);
+        h.Open("""
+    Функция F()
+        А: Число = Справочники.
+    КонецФункции
+    """);
+        // cursor после `.` (LSP line 1, col 27)
+        var list = await h.CompletionAtAsync(1, 27);
+        Assert.Contains("Номенклатура", Labels(list));
+    }
+
+    [Fact]
+    public async Task Completion_In_LetStmt_After_MemberAccess_Incomplete()
+    {
+        var h = new LspTestHarness();
+        h.Open("""
+    Функция F()
+        А: Число = Справочники.Номенклатура.
+    КонецФункции
+    """);
+        // `    А: Число = Справочники.Номенклатура.` — 40 символов (Номенклатура=12).
+        // Trailing `.` на col 39, cursor после = 40 (0-based).
+        var list = await h.CompletionAtAsync(1, 40);
+        Assert.Contains("НайтиПоКоду", Labels(list));
+        Assert.Contains("НайтиПоНаименованию", Labels(list));
+    }
+
+    [Fact]
+    public async Task Completion_In_ReturnStmt_Incomplete()
+    {
+        var h = new LspTestHarness(knownPlatformNames: name =>
+            string.Equals(name, "Документы", StringComparison.OrdinalIgnoreCase)
+                ? new[] { "ЗаказКлиента" }
+                : null);
+        h.Open("""
+    Функция F()
+        Возврат Документы.
+    КонецФункции
+    """);
+        // `    Возврат Документы.` — 22 символа. Trailing `.` на col 21,
+        // cursor после = 22.
+        var list = await h.CompletionAtAsync(1, 22);
+        Assert.Contains("ЗаказКлиента", Labels(list));
+    }
 }

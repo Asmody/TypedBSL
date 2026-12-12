@@ -161,20 +161,39 @@ public sealed class TypeInfoProvider
     /// </summary>
     public IReadOnlyList<MemberInfo> GetMemberCompletionsAtPosition(int line, int col)
     {
-        var node = AstQuery.NodeAtPosition(_module, line, col)
-                ?? AstQuery.NodeAtPosition(_module, line, col - 1);
-
-        ExprAst? baseExpr = node switch
+        // Fallback chain: trailing dot / cursor на границе span не попадает
+        // ни в один узел. Пробуем col, col-1, col-2 — первый непустой
+        // baseExpr выигрывает.
+        ExprAst? baseExpr = null;
+        foreach (var c in new[] { col, col - 1, col - 2 })
         {
-            MemberAccessExprAst ma => ma.Target,
-            CallExprAst { Arguments.Count: 0 } call => call.Target,
-            CallStmtAst { Call: CallExprAst { Arguments.Count: 0 } c } => c.Target,
-            // `X = Y.|` — trailing dot в assignment: `Assignment.Value = Ident(Y)`.
-            AssignmentStmtAst { Value: IdentifierExprAst _id } => _id,
-            // `X = Y.|` где Y — переменная (не root). Тот же путь.
-            IdentifierExprAst _id => _id,
-            _ => null,
-        };
+            if (c < 0) break;
+            var node = AstQuery.NodeAtPosition(_module, line, c);
+            if (node is null) continue;
+            baseExpr = node switch
+            {
+                // Cursor внутри MemberAccess → base = .Target (например, `P.X|`
+                // → members of P, фильтр по X в VS Code). Cursor после
+                // MemberAccess (trailing dot, fallback) → base = ma itself
+                // (`Справочники.Номенклатура.|` → members of TypeOf(ma)).
+                MemberAccessExprAst ma => AstQuery.SpanContains(ma.Span, line, col)
+                    ? ma.Target
+                    : ma,
+                CallExprAst { Arguments.Count: 0 } call => call.Target,
+                CallStmtAst { Call: CallExprAst { Arguments.Count: 0 } c2 } => c2.Target,
+                // `X = Y.|` / `А: T = Y.Z.|` / `Возврат Y.|` — cursor за
+                // пределами Value/Initializer (end-exclusive), NodeAtPosition
+                // вернёт stmt. Берём вложенное выражение.
+                AssignmentStmtAst { Value: ExprAst v } => v,
+                LetStmtAst { Initializer: ExprAst v } => v,
+                ReturnStmtAst { Value: ExprAst v } => v,
+                RaiseStmtAst { Value: ExprAst v } => v,
+                WaitStmtAst { Operand: ExprAst v } => v,
+                IdentifierExprAst _id => _id,
+                _ => null,
+            };
+            if (baseExpr is not null) break;
+        }
         if (baseExpr is null) return Array.Empty<MemberInfo>();
 
         // P2-11a: `Справочники.` → имена из project scan (KnownPlatformNames).

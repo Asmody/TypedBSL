@@ -171,4 +171,17 @@ public class ErrorRecoveryTests
         var ex = Record.Exception(() => analyzer.Analyze(ast));
         Assert.Null(ex);
     }
+
+    [Fact]
+    public void LetStatement_Trailing_Dot_In_Type()
+    {
+        // `A: СправочникСсылка.` — ANTLR recovery создаёт letStatement
+        // без typeExpr → Visit(null) → NRE (до фикса).
+        var (ast, _) = TryBuild("""
+    Функция F()
+        A: СправочникСсылка. = 5;
+    КонецФункции
+    """);
+        Assert.NotNull(ast);  // AstBuilder не упал
+    }
 }

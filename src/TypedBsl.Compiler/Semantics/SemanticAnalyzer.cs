@@ -658,6 +658,7 @@ public sealed class SemanticAnalyzer
         var result = typeVars is not null
             ? TypeConversion.FromRefWithTypeVars(tref, typeVars, typeVarBounds)
             : TypeConversion.FromRef(tref);
+        result = EnrichWithMetadata(result);
         return CheckResolvedType(tref, result);
     }
 
@@ -807,6 +808,8 @@ public sealed class SemanticAnalyzer
             if (PlatformTypeFactory.ResolvePlatformType(pnt.QualifiedName) is { } resolved)
                 target = resolved;
         }
+
+        target = EnrichWithMetadata(target);
 
         if (target is TypeVarType tv)
         {
@@ -971,6 +974,8 @@ public sealed class SemanticAnalyzer
                 if (PlatformTypeFactory.ResolvePlatformType(pnt.QualifiedName) is { } resolved)
                     objType = resolved;
             }
+
+            objType = EnrichWithMetadata(objType);
 
             // TypeVar: раскрываем bound для вызова метода/поля-функции на T
             if (objType is TypeVarType tv)
@@ -1657,6 +1662,19 @@ public sealed class SemanticAnalyzer
         NamedType nt => nt.QualifiedName,
         _ => null,
     };
+
+    /// <summary>
+    /// P2-12: обогащает wildcard-RecordType (СправочникСсылка.X и т.п.)
+    /// реквизитами из metadata. <c>null</c> metadata / не платформенный
+    /// RecordType → возвращает как есть.
+    /// </summary>
+    private Type EnrichWithMetadata(Type wildcard)
+    {
+        if (wildcard is not RecordType rt) return wildcard;
+        var metadata = _projectContext?.Metadata;
+        if (metadata is null) return wildcard;
+        return metadata.Enrich(rt.Name, rt) ?? wildcard;
+    }
 
     /// <summary>
     /// Тип элемента итерации: для <c>Массив&lt;T&gt;</c> — <c>T</c>,

@@ -27,6 +27,10 @@ public sealed class DocumentStore
     {
         var parse = new BslParserService().Parse(source);
 
+        // P5-22: AstBuilder терпим к incomplete, но не идеально — на
+        // некоторых incomplete (trailing dot в type annotation) бросает.
+        // Ловим, чтобы doc.Ast = null (completion/hover вернут Empty/null),
+        // но ParseErrors сохраняются и публикуются как diagnostics.
         ModuleAst? ast = null;
         try
         {
@@ -36,7 +40,6 @@ public sealed class DocumentStore
         }
         catch
         {
-            // AstBuilder упал на невалидном дереве — fallback на dummy-path.
             ast = null;
         }
 

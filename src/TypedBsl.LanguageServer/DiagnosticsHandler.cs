@@ -3,6 +3,7 @@ using OmniSharp.Extensions.LanguageServer.Protocol.Document;
 using OmniSharp.Extensions.LanguageServer.Protocol.Models;
 using OmniSharp.Extensions.LanguageServer.Protocol.Server;
 using System.Collections.Concurrent;
+using TypedBsl.Compiler.Semantics.Query;
 using BslDiagnostic = TypedBsl.Compiler.Semantics.Diagnostic;
 using BslSeverity = TypedBsl.Compiler.Semantics.DiagnosticSeverity;
 using BslSpan = TypedBsl.Compiler.Ast.SourceSpan;
@@ -78,24 +79,10 @@ public sealed class DiagnosticsHandler : IDisposable
 
         var diagnostics = new List<BslDiagnostic>();
 
-        if (doc.ParseErrors.Count > 0)
-        {
-            // P4-21a: parse errors — Error. Semantic **не** запускаем:
-            // на битом AST она даёт false positives (типы не выводятся,
-            // каждый Unknown → возможная ошибка).
-            foreach (var err in doc.ParseErrors)
-            {
-                diagnostics.Add(new BslDiagnostic(
-                    new BslSpan(err.Line, err.Column, err.Line, err.Column + 1),
-                    err.Message,
-                    BslSeverity.Error));
-            }
-        }
-        else if (doc.Ast is not null)
-        {
-            var provider = _cache.GetOrCreate(uri, doc, _loader.GetProject(uri));
-            if (provider is not null) diagnostics.AddRange(provider.Diagnostics);
-        }
+        var provider = doc.Ast is not null
+            ? _cache.GetOrCreate(uri, doc, _loader.GetProject(uri))
+            : null;
+        diagnostics.AddRange(MergeDiagnostics(doc, provider));
 
         var protocolDiags = diagnostics
             .Where(d => d.Span != BslSpan.None)
@@ -117,6 +104,33 @@ public sealed class DiagnosticsHandler : IDisposable
             Uri = DocumentUri.From(uri),
             Diagnostics = protocolDiags,
         });
+    }
+
+    /// <summary>
+    /// P5-22: объединить parse errors и semantic errors. Semantic errors
+    /// на строках с parse error фильтруются (артефакт recovery).
+    /// </summary>
+    public static IReadOnlyList<BslDiagnostic> MergeDiagnostics(
+        DocumentStore.Entry doc, TypeInfoProvider? provider)
+    {
+        var result = new List<BslDiagnostic>();
+        foreach (var err in doc.ParseErrors)
+        {
+            result.Add(new BslDiagnostic(
+                new BslSpan(err.Line, err.Column, err.Line, err.Column + 1),
+                err.Message,
+                BslSeverity.Error));
+        }
+        if (provider is not null)
+        {
+            var parseErrorLines = doc.ParseErrors.Select(e => e.Line).ToHashSet();
+            foreach (var d in provider.Diagnostics)
+            {
+                if (parseErrorLines.Contains(d.Span.Line)) continue;
+                result.Add(d);
+            }
+        }
+        return result;
     }
 
     public void Dispose()

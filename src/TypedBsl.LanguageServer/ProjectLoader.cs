@@ -124,6 +124,7 @@ public sealed class ProjectLoader
         var manifestDir = Path.GetDirectoryName(manifestPath)!;
         var ctx = new ProjectContext(isStrict: false, manifestDir);
         new LoadProjectPass().Run(ctx);
+        new LoadMetadataPass().Run(ctx);
         new BuildProjectSymbolsPass().Run(ctx);
         return ctx;
     }

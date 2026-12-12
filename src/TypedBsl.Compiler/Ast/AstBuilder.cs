@@ -312,9 +312,21 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
     public override AstNode? VisitLetStatement(BSLParser.LetStatementContext context)
     {
         var span = SpanOf(context);
-        var name = context.IDENTIFIER().GetText();
-        var type = Visit(context.typeExpr()) as TypeRef;
-        var init = Visit(context.expression()) as ExprAst;
+        // P5-22: при `A: СправочникСсылка.` (trailing dot) ANTLR recovery
+        // создаёт letStatement без typeExpr — Visit(null) → NRE. Возвращаем
+        // null, statement отбрасывается.
+        var idCtx = context.IDENTIFIER();
+        if (idCtx is null) return null;
+        var name = idCtx.GetText();
+
+        var typeCtx = context.typeExpr();
+        if (typeCtx is null) return null;
+        var type = Visit(typeCtx) as TypeRef;
+
+        var initCtx = context.expression();
+        if (initCtx is null) return null;
+        var init = Visit(initCtx) as ExprAst;
+
         if (type is null || init is null) return null;
         return new LetStmtAst(span, name, type, init);
     }

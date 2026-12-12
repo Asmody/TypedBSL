@@ -1,0 +1,77 @@
+﻿using System.Xml.Linq;
+
+namespace TypedBsl.Compiler.Semantics.Metadata;
+
+/// <summary>
+/// Преобразование <c>&lt;v8:Type&gt;xs:string&lt;/v8:Type&gt;</c> в <see cref="Type"/>.
+/// Несколько <c>&lt;v8:Type&gt;</c> в <c>&lt;Type&gt;</c> → union.
+/// Пустой <c>&lt;Type&gt;</c> → <see cref="Type.Unknown"/> ("Любое").
+/// </summary>
+public static class MetadataTypeMapper
+{
+    private const string V8Ns = "http://v8.1c.ru/8.1/data/core";
+    private const string CfgNs = "http://v8.1c.ru/8.1/data/enterprise/current-config";
+
+    /// <summary>Парсит &lt;Type&gt; (может содержать несколько &lt;v8:Type&gt;).</summary>
+    public static Type MapTypeElement(XElement? typeElement)
+    {
+        if (typeElement is null) return Type.Unknown;
+
+        var v8 = XNamespace.Get(V8Ns);
+        var types = typeElement.Elements(v8 + "Type").ToList();
+        if (types.Count == 0) return Type.Unknown;
+
+        if (types.Count == 1) return MapSingle(types[0].Value);
+
+        var alts = types.Select(t => MapSingle(t.Value)).ToArray();
+        return UnionType.Normalize(alts);
+    }
+
+    private static Type MapSingle(string typeName)
+    {
+        if (string.IsNullOrEmpty(typeName)) return Type.Unknown;
+
+        // xs:* — XML Schema (примитивы 1С).
+        if (typeName.StartsWith("xs:", StringComparison.Ordinal))
+        {
+            return typeName switch
+            {
+                "xs:string" or "xs:anyURI" => Type.String,
+                "xs:boolean" => Type.Boolean,
+                "xs:dateTime" or "xs:date" or "xs:time" => Type.Date,
+                "xs:decimal" or "xs:integer" or "xs:int" or "xs:long" or "xs:double" or "xs:float" => Type.Number,
+                _ => Type.Unknown,
+            };
+        }
+
+        // v8:* — платформенные составные типы.
+        if (typeName.StartsWith("v8:", StringComparison.Ordinal))
+        {
+            return typeName switch
+            {
+                "v8:ValueStorage" => new NamedType("ХранилищеЗначения"),
+                "v8:UUID" => new NamedType("УникальныйИдентификатор"),
+                _ => Type.Unknown,
+            };
+        }
+
+        // cfg:* — ссылки на объекты конфигурации.
+        if (typeName.StartsWith("cfg:", StringComparison.Ordinal))
+        {
+            var rest = typeName["cfg:".Length..];
+            return rest switch
+            {
+                var r when r.StartsWith("CatalogRef.") => new NamedType($"СправочникСсылка.{r["CatalogRef.".Length..]}"),
+                var r when r.StartsWith("CatalogObject.") => new NamedType($"СправочникОбъект.{r["CatalogObject.".Length..]}"),
+                var r when r.StartsWith("DocumentRef.") => new NamedType($"ДокументСсылка.{r["DocumentRef.".Length..]}"),
+                var r when r.StartsWith("DocumentObject.") => new NamedType($"ДокументОбъект.{r["DocumentObject.".Length..]}"),
+                var r when r.StartsWith("EnumRef.") => new NamedType($"ПеречислениеСсылка.{r["EnumRef.".Length..]}"),
+                var r when r.StartsWith("ChartOfAccountsRef.") => new NamedType($"ПланСчетовСсылка.{r["ChartOfAccountsRef.".Length..]}"),
+                var r when r.StartsWith("ChartOfCharacteristicTypesRef.") => new NamedType($"ПланВидовХарактеристикСсылка.{r["ChartOfCharacteristicTypesRef.".Length..]}"),
+                _ => Type.Unknown,
+            };
+        }
+
+        return Type.Unknown;
+    }
+}

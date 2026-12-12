@@ -98,10 +98,13 @@ public static class AstQuery
             .Concat(m.RecordsOrEmpty)
             .Concat(new AstNode[] { m.TopLevelStatements }),
 
+        // Body ДО LocalVars: у AssignmentStmtAst и VarDeclAst одинаковый
+        // span (LetDesugar копирует), но Assignment содержит Value — полезен
+        // для completion (`X = Y.|`). VarDeclAst — просто объявление.
         FuncDeclAst f => f.Params.Cast<AstNode>()
+            .Concat(new AstNode[] { f.Body })
             .Concat(f.LocalVars)
-            .Concat(f.PreprocessorsOrEmpty)
-            .Concat(new AstNode[] { f.Body }),
+            .Concat(f.PreprocessorsOrEmpty),
 
         RecordDeclAst rd => rd.Fields.Cast<AstNode>()
             .Concat(rd.Methods ?? (IReadOnlyList<FuncDeclAst>)Array.Empty<FuncDeclAst>()),
