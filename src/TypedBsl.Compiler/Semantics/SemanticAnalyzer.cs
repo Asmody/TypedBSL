@@ -832,6 +832,28 @@ public sealed class SemanticAnalyzer
             return Type.Unknown;
         }
 
+        // P2-12b: табличная часть. Методы как FunctionType (для `f = TS.Добавить`,
+        // редко); колонки — только на строках (TS.Цена — невалидно, ts[0].Цена — валидно).
+        if (target is TableType tt)
+        {
+            if (tt.Methods.TryGetValue(m.Member, out var tsMethod))
+                return tsMethod;
+
+            if (tt.Columns.Any(col =>
+                col.Name.Equals(m.Member, StringComparison.OrdinalIgnoreCase)))
+            {
+                TypeErrorOrWarn(MemberSpan(m),
+                    $"Колонка '{m.Member}' табличной части '{tt.Name}' доступна " +
+                    $"только через строку. Используйте '{tt.Name}[0].{m.Member}' " +
+                    $"или 'Для Каждого ... '.");
+                return Type.Unknown;
+            }
+
+            TypeErrorOrWarn(MemberSpan(m),
+                $"Табличная часть '{tt.Name}' не имеет поля или метода '{m.Member}'.");
+            return Type.Unknown;
+        }
+
         if (target is RecordType rt)
         {
             var field = rt.GetField(m.Member);
@@ -883,6 +905,8 @@ public sealed class SemanticAnalyzer
     {
         var target = TypeOf(ix.Target, scope);
         if (target is ArrayType at) return at.Element;
+        // P2-12b: TS[i] → тип строки.
+        if (target is TableType tt) return tt.RowType;
         if (target is UnionType)
         {
             TypeErrorOrWarn(ix.Span,
@@ -996,6 +1020,32 @@ public sealed class SemanticAnalyzer
                     $"Вызов '{m.Member}' на union-типе '{objType}'. " +
                     "Сначала сузьте тип (narrowing через 'ЭтоТипЗнч' — P2-1.5, " +
                     "либо объявите конкретный тип).");
+                foreach (var a in c.Arguments)
+                    if (a is not null) TypeOf(a, scope);
+                return Type.Unknown;
+            }
+
+            // P2-12b: табличная часть — методы (Добавить, Количество, ...).
+            if (objType is TableType tt)
+            {
+                if (tt.Methods.TryGetValue(m.Member, out var tsMethod))
+                    return CheckFunctionCallArgs(tsMethod, c.Arguments, scope, c.Span);
+
+                // Колонки на самой TS недоступны (только на строках).
+                if (tt.Columns.Any(col =>
+                    col.Name.Equals(m.Member, StringComparison.OrdinalIgnoreCase)))
+                {
+                    TypeErrorOrWarn(c.Span,
+                        $"Колонка '{m.Member}' табличной части '{tt.Name}' не является " +
+                        $"функцией. Используйте строку: 'Товары.Добавить().{m.Member}' " +
+                        $"или 'Товары[0].{m.Member}'.");
+                    foreach (var a in c.Arguments)
+                        if (a is not null) TypeOf(a, scope);
+                    return Type.Unknown;
+                }
+
+                TypeErrorOrWarn(c.Span,
+                    $"Табличная часть '{tt.Name}' не имеет метода '{m.Member}'.");
                 foreach (var a in c.Arguments)
                     if (a is not null) TypeOf(a, scope);
                 return Type.Unknown;
@@ -1687,6 +1737,8 @@ public sealed class SemanticAnalyzer
     {
         ArrayType at => at.Element,
         MapType mt => mt.ElementType,
+        // P2-12b: табличная часть → тип строки.
+        TableType tt => tt.RowType,
         // P2-11: Справочники.X iterable → СправочникСсылка.X.
         RecordType rt when PlatformTypeFactory.ElementTypeOfManager(rt.Name) is { } elem => elem,
         _ => Type.Unknown,

@@ -33,6 +33,8 @@ public static class MetadataLoader
         LoadDirectory(index, Path.Combine(configDir, "Catalogs"), "Catalog");
         LoadDirectory(index, Path.Combine(configDir, "Documents"), "Document");
         LoadDirectory(index, Path.Combine(configDir, "Enums"), "Enum");
+        LoadDirectory(index, Path.Combine(configDir, "InformationRegisters"), "InformationRegister");
+        LoadDirectory(index, Path.Combine(configDir, "AccumulationRegisters"), "AccumulationRegister");
 
         return index;
     }
@@ -86,21 +88,52 @@ public static class MetadataLoader
         if (string.IsNullOrEmpty(name)) return null;
 
         var attributes = new List<MetadataAttribute>();
+        var dimensions = new List<MetadataAttribute>();
+        var resources = new List<MetadataAttribute>();
+        var tabularSections = new List<MetadataTabularSection>();
         var childObjects = root.Element(Md + "ChildObjects");
         if (childObjects is not null)
         {
             foreach (var attr in childObjects.Elements(Md + "Attribute"))
+                if (ParseAttribute(attr) is { } a) attributes.Add(a);
+
+            foreach (var dim in childObjects.Elements(Md + "Dimension"))
+                if (ParseAttribute(dim) is { } d) dimensions.Add(d);
+
+            foreach (var res in childObjects.Elements(Md + "Resource"))
+                if (ParseAttribute(res) is { } r) resources.Add(r);
+
+            foreach (var ts in childObjects.Elements(Md + "TabularSection"))
             {
-                var props = attr.Element(Md + "Properties");
-                var attrName = props?.Element(Md + "Name")?.Value;
-                if (string.IsNullOrEmpty(attrName)) continue;
-                var typeElement = props?.Element(Md + "Type");
-                var type = MetadataTypeMapper.MapTypeElement(typeElement);
-                attributes.Add(new MetadataAttribute(attrName, type));
+                var props = ts.Element(Md + "Properties");
+                var tsName = props?.Element(Md + "Name")?.Value;
+                if (string.IsNullOrEmpty(tsName)) continue;
+
+                var columns = new List<MetadataAttribute>();
+                var tsChild = ts.Element(Md + "ChildObjects");
+                if (tsChild is not null)
+                {
+                    foreach (var col in tsChild.Elements(Md + "Attribute"))
+                        if (ParseAttribute(col) is { } c) columns.Add(c);
+                }
+                tabularSections.Add(new MetadataTabularSection(tsName, columns));
             }
         }
 
-        return new MetadataEntity(kind, name, attributes, Array.Empty<string>());
+        return new MetadataEntity(
+            kind, name, attributes, Array.Empty<string>(),
+            tabularSections.Count > 0 ? tabularSections : null,
+            dimensions.Count > 0 ? dimensions : null,
+            resources.Count > 0 ? resources : null);
+    }
+
+    private static MetadataAttribute? ParseAttribute(XElement attr)
+    {
+        var props = attr.Element(Md + "Properties");
+        var attrName = props?.Element(Md + "Name")?.Value;
+        if (string.IsNullOrEmpty(attrName)) return null;
+        var type = MetadataTypeMapper.MapTypeElement(props?.Element(Md + "Type"));
+        return new MetadataAttribute(attrName, type);
     }
 
     private static MetadataEntity? ParseEnum(XDocument doc, string kind)

@@ -4,11 +4,28 @@ namespace TypedBsl.Compiler.Semantics.Metadata;
 
 public sealed record MetadataAttribute(string Name, Type Type);
 
-public sealed record MetadataEntity(
-    string Kind,                                     // "Catalog", "Document", "Enum"
+public sealed record MetadataTabularSection(
     string Name,
-    IReadOnlyList<MetadataAttribute> Attributes,     // Catalog/Document
-    IReadOnlyList<string> EnumValues);               // Enum
+    IReadOnlyList<MetadataAttribute> Columns);
+
+public sealed record MetadataEntity(
+    string Kind,
+    string Name,
+    IReadOnlyList<MetadataAttribute> Attributes,
+    IReadOnlyList<string> EnumValues,
+    IReadOnlyList<MetadataTabularSection>? TabularSections = null,
+    IReadOnlyList<MetadataAttribute>? Dimensions = null,
+    IReadOnlyList<MetadataAttribute>? Resources = null)
+{
+    public IReadOnlyList<MetadataTabularSection> TabularSectionsOrEmpty
+        => TabularSections ?? Array.Empty<MetadataTabularSection>();
+
+    public IReadOnlyList<MetadataAttribute> DimensionsOrEmpty
+        => Dimensions ?? Array.Empty<MetadataAttribute>();
+
+    public IReadOnlyList<MetadataAttribute> ResourcesOrEmpty
+        => Resources ?? Array.Empty<MetadataAttribute>();
+}
 
 /// <summary>
 /// Индекс метаданных из Configuration.xml + Catalogs/*.xml + Documents/*.xml + Enums/*.xml.
@@ -54,6 +71,52 @@ public sealed class MetadataIndex
         var prefix = qualifiedName[..dot];
         var entityName = qualifiedName[(dot + 1)..];
 
+        // P2-12c: регистры — НаборЗаписей (D+R+A) и КлючЗаписи (D).
+        // КлючЗаписи — Dimensions + стандартные Period/Recorder если есть.
+        // НаборЗаписей — Dimensions + Resources + Attributes + стандартные
+        // Period/Recorder/Active/LineNumber.
+        // Остальные (Менеджер, Выборка, Список) — оставляем wildcard из PlatformTypeFactory.
+        if (IsRegisterRecordSet(prefix) || IsRegisterRecordKey(prefix))
+        {
+            var (regKind, isKey) = ParseRegisterPrefix(prefix, entityName);
+            if (regKind is null) return null;
+
+            // entityName для record-типов = "X" (без .Товары).
+            if (!_byKindName.TryGetValue($"{regKind}.{entityName}", out var reg)) return null;
+
+            var fields = new List<RecordField>();
+
+            // Стандартные поля набора записей.
+            // Периодичность: у AccumulationRegister Period всегда; у InformationRegister
+            // зависит от InformationRegisterPeriodicity — не парсим в MVP, HasUnknownFields = true
+            // для всего, что не знаем.
+            // Для КлючЗаписи — Period (если есть) + Dimensions.
+
+            // Dimensions (всегда).
+            foreach (var d in reg.DimensionsOrEmpty)
+                fields.Add(new RecordField(d.Name, d.Type));
+
+            if (!isKey)
+            {
+                // Resources + Attributes (только для НаборЗаписей).
+                foreach (var r in reg.ResourcesOrEmpty)
+                    fields.Add(new RecordField(r.Name, r.Type));
+                foreach (var a in reg.Attributes)
+                    fields.Add(new RecordField(a.Name, a.Type));
+            }
+
+            // HasUnknownFields: true — стандартные поля (Period, Recorder, Active,
+            // LineNumber) не парсим, они могут быть. Typos не ловятся, но и ложных
+            // ошибок нет. MVP.
+            var rgResult = wildcard with
+            {
+                Fields = fields,
+                HasUnknownFields = true,
+            };
+            _enrichedCache[qualifiedName] = rgResult;
+            return rgResult;
+        }
+
         // ПеречислениеМенеджер.X — значения как fields.
         if (prefix.Equals("ПеречислениеМенеджер", StringComparison.OrdinalIgnoreCase))
         {
@@ -74,13 +137,59 @@ public sealed class MetadataIndex
         // Менеджеры (СправочникМенеджер, ДокументМенеджер) — только методы.
         // ПеречислениеСсылка — только Ссылка+Представление (wildcard).
         // Не обогащаем.
+        // ТЧ: "ДокументТабличнаяЧасть.X.Y" — fields из metadata.TS[Y].Columns.
+        if (prefix is "ДокументТабличнаяЧасть" or "СправочникТабличнаяЧасть")
+        {
+            var lastDot = entityName.LastIndexOf('.');
+            if (lastDot <= 0) return null;
+            var ownerName = entityName[..lastDot];
+            var tsName = entityName[(lastDot + 1)..];
+            var entityKind = prefix == "ДокументТабличнаяЧасть" ? "Document" : "Catalog";
+            if (!_byKindName.TryGetValue($"{entityKind}.{ownerName}", out var owner)) return null;
+            var ts = owner.TabularSectionsOrEmpty.FirstOrDefault(
+                t => t.Name.Equals(tsName, StringComparison.OrdinalIgnoreCase));
+            if (ts is null) return null;
+
+            var tsFields = ts.Columns
+                .Select(c => new RecordField(c.Name, c.Type))
+                .ToList();
+            var tsResult = wildcard with { Fields = tsFields, HasUnknownFields = false };
+            _enrichedCache[qualifiedName] = tsResult;
+            return tsResult;
+        }
+
         var kind = prefix switch
         {
-            "СправочникСсылка" or "СправочникОбъект" or "СправочникВыборка" => "Catalog",
-            "ДокументСсылка" or "ДокументОбъект" or "ДокументВыборка" => "Document",
+            "СправочникОбъект" => "Catalog",
+            "ДокументОбъект" => "Document",
             _ => (string?)null,
         };
-        if (kind is null) return null;
+
+        // Ref/Выборка — не обогащаем ТЧ (у ссылки нет ТЧ напрямую).
+        // Только Object: ДокументОбъект.X / СправочникОбъект.X — имеют .Товары.
+        if (kind is null)
+        {
+            // Fallback для Ref/Выборка: обогащаем только реквизитами, без ТЧ.
+            var kindForRef = prefix switch
+            {
+                "СправочникСсылка" or "СправочникВыборка" => "Catalog",
+                "ДокументСсылка" or "ДокументВыборка" => "Document",
+                _ => (string?)null,
+            };
+            if (kindForRef is null) return null;
+            if (!_byKindName.TryGetValue($"{kindForRef}.{entityName}", out var refEntity)) return null;
+            var refMerged = new List<RecordField>(wildcard.Fields);
+            foreach (var attr in refEntity.Attributes)
+            {
+                if (refMerged.Any(f => f.Name.Equals(attr.Name, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                refMerged.Add(new RecordField(attr.Name, attr.Type));
+            }
+            var refResult = wildcard with { Fields = refMerged, HasUnknownFields = false };
+            _enrichedCache[qualifiedName] = refResult;
+            return refResult;
+        }
+
         if (!_byKindName.TryGetValue($"{kind}.{entityName}", out var entity)) return null;
 
         var merged = new List<RecordField>(wildcard.Fields);
@@ -91,6 +200,53 @@ public sealed class MetadataIndex
             merged.Add(new RecordField(attr.Name, attr.Type));
         }
 
+        // P2-12b: ТЧ как inline TableType в Fields объекта.
+        // RowType — стандартные НомерСтроки, Ссылка + колонки ТЧ.
+        var refPrefix = kind == "Document" ? "ДокументСсылка" : "СправочникСсылка";
+        var ownerRef = new NamedType($"{refPrefix}.{entityName}");
+        foreach (var ts in entity.TabularSectionsOrEmpty)
+        {
+            if (merged.Any(f => f.Name.Equals(ts.Name, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            var tsColumns = ts.Columns
+                .Select(c => new RecordField(c.Name, c.Type))
+                .ToList();
+
+            var rowFields = new List<RecordField>
+            {
+                new("НомерСтроки", Type.Number),
+                new("Ссылка", ownerRef),
+            };
+            rowFields.AddRange(tsColumns);
+
+            var rowType = new RecordType(
+                $"СтрокаТаблицы.{entityName}.{ts.Name}",
+                rowFields,
+                new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase),
+                HasUnknownFields: false);
+
+            var tsMethods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Добавить"] = new FunctionType(Array.Empty<Type>(), rowType),
+                ["Очистить"] = new FunctionType(Array.Empty<Type>(), Type.Undefined),
+                ["Количество"] = new FunctionType(Array.Empty<Type>(), Type.Number),
+                ["Выгрузить"] = new FunctionType(Array.Empty<Type>(),
+                    new ArrayType(rowType)),
+                ["Найти"] = new FunctionType(new[] { Type.Unknown, Type.Unknown }, rowType),
+                ["НайтиСтроки"] = new FunctionType(new[] { Type.Unknown },
+                    new ArrayType(rowType)),
+            };
+
+            var tsType = new TableType(
+                $"ТабличнаяЧасть.{entityName}.{ts.Name}",
+                tsColumns,
+                tsMethods,
+                rowType);
+
+            merged.Add(new RecordField(ts.Name, tsType));
+        }
+
         var result = wildcard with
         {
             Fields = merged,
@@ -98,5 +254,25 @@ public sealed class MetadataIndex
         };
         _enrichedCache[qualifiedName] = result;
         return result;
+    }
+
+    private static bool IsRegisterRecordSet(string prefix)
+    => prefix.Equals("РегистрСведенийНаборЗаписей", StringComparison.OrdinalIgnoreCase)
+    || prefix.Equals("РегистрНакопленияНаборЗаписей", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsRegisterRecordKey(string prefix)
+        => prefix.Equals("РегистрСведенийКлючЗаписи", StringComparison.OrdinalIgnoreCase)
+        || prefix.Equals("РегистрНакопленияКлючЗаписи", StringComparison.OrdinalIgnoreCase);
+
+    private static (string? Kind, bool IsKey) ParseRegisterPrefix(string prefix, string entityName)
+    {
+        var isKey = prefix.EndsWith("КлючЗаписи", StringComparison.OrdinalIgnoreCase);
+        var isSet = prefix.EndsWith("НаборЗаписей", StringComparison.OrdinalIgnoreCase);
+        if (!isKey && !isSet) return (null, false);
+
+        var kind = prefix.StartsWith("РегистрСведений", StringComparison.OrdinalIgnoreCase)
+            ? "InformationRegister"
+            : "AccumulationRegister";
+        return (kind, isKey);
     }
 }

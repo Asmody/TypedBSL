@@ -63,7 +63,15 @@ public static class TypeCompat
         // TypeVar без bound или в позиции target — несовместим со всем,
         // кроме самого себя (record-равенство сработало выше) и Unknown.
         if (target is TypeVarType || value is TypeVarType) return false;
-        
+
+        // P2-12b: TableType — номинальное равенство по Name (TS конкретного
+        // объекта). Не совместим с NamedType("ТаблицаЗначений") — это другой
+        // концепт (см. limitations.md).
+        if (target is TableType && value is TableType)
+            return false;   // record-equality уже отсеял равные; разные — false
+        if (target is TableType || value is TableType)
+            return false;
+
         if (target is FunctionType ft && value is FunctionType fv)
             return IsFunctionCompatible(ft, fv);
 

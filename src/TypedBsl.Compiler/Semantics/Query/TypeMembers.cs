@@ -29,6 +29,7 @@ public static class TypeMembers
     public static IEnumerable<MemberInfo> MembersOf(Type type) => type switch
     {
         RecordType rt => RecordMembers(rt),
+        TableType tt => TableMembers(tt),
         StructType st => st.Fields.Select(kv =>
             new MemberInfo(kv.Key, kv.Value, MemberKind.Field)),
         ArrayType => PlatformMembersOf("Массив"),
@@ -39,12 +40,18 @@ public static class TypeMembers
                 : PlatformMembersOf(nt.QualifiedName),
         NamedType nt => PlatformMembersOf(nt.QualifiedName),
         TypeVarType tv when tv.Bound is not null => MembersOf(tv.Bound),
-        // Union с единственным non-primitive альтернативом (`T | Undefined`,
-        // `T | Null`) — completion показывает members T. Для `A | B` — пусто
-        // (intersection пуст, семантически неоднозначно).
         UnionType ut => UnionSingleMember(ut),
         _ => Enumerable.Empty<MemberInfo>(),
     };
+
+    private static IEnumerable<MemberInfo> TableMembers(TableType tt)
+    {
+        foreach (var c in tt.Columns)
+            yield return new MemberInfo(c.Name, c.Type, MemberKind.Field);
+        foreach (var (name, type) in tt.Methods)
+            yield return new MemberInfo(name, type, MemberKind.Method,
+                Signature: BuildRecordMethodSignature(name, type));
+    }
 
     private static IEnumerable<MemberInfo> UnionSingleMember(UnionType ut)
     {

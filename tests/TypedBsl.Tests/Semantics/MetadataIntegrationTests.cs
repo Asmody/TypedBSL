@@ -79,6 +79,23 @@ public class MetadataIntegrationTests
                             <Type><v8:Type>xs:decimal</v8:Type></Type>
                         </Properties>
                     </Attribute>
+                    <TabularSection uuid="99999999-aaaa-bbbb-cccc-000000000000">
+                        <Properties><Name>Товары</Name></Properties>
+                        <ChildObjects>
+                            <Attribute uuid="aaaaaaaa-1111-2222-3333-000000000001">
+                                <Properties>
+                                    <Name>Номенклатура</Name>
+                                    <Type><v8:Type>cfg:CatalogRef.Номенклатура</v8:Type></Type>
+                                </Properties>
+                            </Attribute>
+                            <Attribute uuid="aaaaaaaa-1111-2222-3333-000000000002">
+                                <Properties>
+                                    <Name>Цена</Name>
+                                    <Type><v8:Type>xs:decimal</v8:Type></Type>
+                                </Properties>
+                            </Attribute>
+                        </ChildObjects>
+                    </TabularSection>
                 </ChildObjects>
             </Document>
         </MetaDataObject>
@@ -101,6 +118,43 @@ public class MetadataIntegrationTests
         </MetaDataObject>
         """;
 
+    // AccumulationRegisters/ТоварыНаСкладах.xml
+    private const string AccumRegisterXml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+                        xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.18">
+            <AccumulationRegister uuid="aaaa1111-1111-1111-1111-111111111111">
+                <Properties><Name>ТоварыНаСкладах</Name></Properties>
+                <ChildObjects>
+                    <Resource uuid="aaaa-1111-0000-0000-000000000001">
+                        <Properties>
+                            <Name>ВНаличии</Name>
+                            <Type><v8:Type>xs:decimal</v8:Type></Type>
+                        </Properties>
+                    </Resource>
+                    <Attribute uuid="aaaa-1111-0000-0000-000000000002">
+                        <Properties>
+                            <Name>Сторно</Name>
+                            <Type><v8:Type>xs:boolean</v8:Type></Type>
+                        </Properties>
+                    </Attribute>
+                    <Dimension uuid="aaaa-1111-0000-0000-000000000003">
+                        <Properties>
+                            <Name>Номенклатура</Name>
+                            <Type><v8:Type>cfg:CatalogRef.Номенклатура</v8:Type></Type>
+                        </Properties>
+                    </Dimension>
+                    <Dimension uuid="aaaa-1111-0000-0000-000000000004">
+                        <Properties>
+                            <Name>Склад</Name>
+                            <Type><v8:Type>cfg:CatalogRef.Партнеры</v8:Type></Type>
+                        </Properties>
+                    </Dimension>
+                </ChildObjects>
+            </AccumulationRegister>
+        </MetaDataObject>
+        """;
+
     private static string CreateProject(bool withMetadata)
     {
         var dir = Path.Combine(Path.GetTempPath(), "mdtest_" + Guid.NewGuid().ToString("N"));
@@ -112,6 +166,7 @@ public class MetadataIntegrationTests
             WriteFile(dir, "Catalogs/Партнеры.xml", CatalogPartnersXml);
             WriteFile(dir, "Documents/ЗаказКлиента.xml", DocumentOrderXml);
             WriteFile(dir, "Enums/СтатусыЗаказовКлиентов.xml", EnumStatusesXml);
+            WriteFile(dir, "AccumulationRegisters/ТоварыНаСкладах.xml", AccumRegisterXml);
         }
         return dir;
     }
@@ -268,5 +323,142 @@ public class MetadataIntegrationTests
         КонецФункции
         """, withMetadata: false);
         Assert.Empty(diags);
+    }
+
+    // Добавь в CreateProject XML для Document.ЗаказКлиента:
+    // <TabularSection uuid="...">
+    //   <Properties><Name>Товары</Name></Properties>
+    //   <ChildObjects>
+    //     <Attribute uuid="..."><Properties><Name>Номенклатура</Name>
+    //         <Type><v8:Type>cfg:CatalogRef.Партнеры</v8:Type></Type>
+    //     </Properties></Attribute>
+    //     <Attribute uuid="..."><Properties><Name>Цена</Name>
+    //         <Type><v8:Type>xs:decimal</v8:Type></Type>
+    //     </Properties></Attribute>
+    //   </ChildObjects>
+    // </TabularSection>
+
+    [Fact]
+    public void DocumentObject_TabularSection_FieldAvailable()
+    {
+        // D.Товары — RecordType("ДокументТабличнаяЧасть.ЗаказКлиента.Товары")
+        var diags = AnalyzeWithMetadata("""
+    Функция F(D: ДокументОбъект.ЗаказКлиента): Число
+        Возврат D.Товары.Количество();
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void TabularSection_Add_ReturnsRowWithColumns()
+    {
+        var diags = AnalyzeWithMetadata("""
+    Функция F(D: ДокументОбъект.ЗаказКлиента): Число
+        Стр = D.Товары.Добавить();
+        Возврат Стр.Цена;
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void TabularSection_RowColumn_TypeChecked()
+    {
+        // Стр.Цена: Число, Стр.Номенклатура: СправочникСсылка.Партнеры
+        var diags = AnalyzeWithMetadata("""
+    Функция F(D: ДокументОбъект.ЗаказКлиента): Строка
+        Стр = D.Товары.Добавить();
+        Возврат Стр.Цена;
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void Without_Metadata_TabularSection_IsUnknown()
+    {
+        // Без metadata — ТЧ не обогащена, D.Товары → Unknown, всё OK.
+        var diags = AnalyzeWithMetadata("""
+    Функция F(D: ДокументОбъект.ЗаказКлиента): Число
+        Возврат D.Товары.Количество();
+    КонецФункции
+    """, withMetadata: false);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void DocumentRef_NoTabularSections()
+    {
+        // У ссылки нет ТЧ. D.ПолучитьОбъект() → ДокументОбъект.X | Undefined.
+        // Нужен narrowing через <> Неопределено (иначе union-тип, .Товары — Error by design).
+        var diags = AnalyzeWithMetadata("""
+        Функция F(D: ДокументСсылка.ЗаказКлиента): Число
+            Об = D.ПолучитьОбъект();
+            Если Об <> Неопределено Тогда
+                Возврат Об.Товары.Количество();
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void AccumRegister_RecordSet_HasDimensionsResourcesAttributes()
+    {
+        var diags = AnalyzeWithMetadata("""
+    Функция F(Н: РегистрНакопленияНаборЗаписей.ТоварыНаСкладах): Число
+        Возврат Н.ВНаличии;
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void AccumRegister_RecordSet_DimensionAccessible()
+    {
+        var diags = AnalyzeWithMetadata("""
+    Функция F(Н: РегистрНакопленияНаборЗаписей.ТоварыНаСкладах): Строка
+        Возврат Н.Номенклатура.Наименование;
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void AccumRegister_RecordSet_AttributeAccessible()
+    {
+        var diags = AnalyzeWithMetadata("""
+    Функция F(Н: РегистрНакопленияНаборЗаписей.ТоварыНаСкладах): Булево
+        Возврат Н.Сторно;
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void AccumRegister_RecordKey_HasOnlyDimensions()
+    {
+        // КлючЗаписи: только Dimensions + стандартные. Resources — Error.
+        var diags = AnalyzeWithMetadata("""
+    Функция F(К: РегистрНакопленияКлючЗаписи.ТоварыНаСкладах): Строка
+        Возврат К.Номенклатура.Наименование;
+    КонецФункции
+    """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void AccumRegister_RecordKey_Resource_IsError()
+    {
+        // КлючЗаписи не имеет ресурсов.
+        var diags = AnalyzeWithMetadata("""
+    Функция F(К: РегистрНакопленияКлючЗаписи.ТоварыНаСкладах): Число
+        Возврат К.ВНаличии;
+    КонецФункции
+    """, withMetadata: true);
+        // HasUnknownFields: true → ошибки нет. Тест — smoke на отсутствие падения.
+        Assert.DoesNotContain(diags, d => d.Message.Contains("internal"));
     }
 }

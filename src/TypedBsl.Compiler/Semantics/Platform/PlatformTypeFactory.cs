@@ -83,11 +83,12 @@ public static class PlatformTypeFactory
         if (dot <= 0 || dot == qualifiedName.Length - 1) return null;
 
         var prefix = qualifiedName[..dot];
-        var entityName = qualifiedName[(dot + 1)..];
-        if (string.IsNullOrEmpty(entityName)) return null;
+        var rest = qualifiedName[(dot + 1)..];
+        if (string.IsNullOrEmpty(rest)) return null;
         if (!IsPlatformPrefix(prefix)) return null;
 
-        return _cache.GetOrAdd(qualifiedName, _ => BuildPlatformType(prefix, entityName));
+        // Обычный: "СправочникСсылка.X" — 1 точка.
+        return _cache.GetOrAdd(qualifiedName, _ => BuildPlatformType(prefix, rest));
     }
 
     public static bool IsPlatformRefType(string name)
@@ -373,6 +374,29 @@ public static class PlatformTypeFactory
     }
 
     // ───────────── helpers ─────────────
+
+    private static RecordType BuildTabularSection(
+    string prefix, string entityName, string tsName)
+    {
+        // Стандартные методы табличной части. Колонки (Fields) — из metadata
+        // (P2-12b, MetadataIndex.Enrich); без metadata — wildcard.
+        var entityKind = prefix == "ДокументТабличнаяЧасть" ? "Документ" : "Справочник";
+        var rowType = new NamedType($"{entityKind}ТабличнаяЧастьСтрока.{entityName}.{tsName}");
+        var self = new NamedType($"{prefix}.{entityName}.{tsName}");
+
+        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Добавить"] = Fn(Array.Empty<Type>(), rowType),
+            ["Очистить"] = Fn(Array.Empty<Type>(), Type.Undefined),
+            ["Количество"] = Fn(Array.Empty<Type>(), Type.Number),
+            ["Выгрузить"] = Fn(Array.Empty<Type>(), Type.Array(rowType)),
+            ["Найти"] = Fn(new[] { Type.Unknown, Type.Unknown }, rowType),
+            ["НайтиСтроки"] = Fn(new[] { Type.Unknown }, Type.Array(rowType)),
+        };
+
+        return new RecordType($"{prefix}.{entityName}.{tsName}",
+            Array.Empty<RecordField>(), methods, HasUnknownFields: true);
+    }
 
     private static FunctionType Fn(IReadOnlyList<Type> ps, Type ret) => new(ps, ret);
 
