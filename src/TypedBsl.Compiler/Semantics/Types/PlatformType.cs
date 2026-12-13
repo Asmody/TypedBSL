@@ -1,4 +1,5 @@
 ﻿using TypedBsl.Compiler.Semantics.Analysis;
+using TypedBsl.Compiler.Semantics.Platform;
 namespace TypedBsl.Compiler.Semantics.Types;
 
 /// <summary>
@@ -21,7 +22,8 @@ public sealed record PlatformType(
     string Name,
     IReadOnlyList<RecordField> Fields,
     IReadOnlyDictionary<string, FunctionType> Methods,
-    bool HasUnknownFields = true) : Type
+    bool HasUnknownFields = true,
+    IReadOnlyDictionary<string, PlatformMethod>? MethodInfo = null) : Type
 {
     private static readonly IReadOnlyDictionary<string, FunctionType> EmptyMethods
         = new Dictionary<string, FunctionType>();
@@ -38,4 +40,12 @@ public sealed record PlatformType(
 
     public FunctionType? GetMethod(string name)
         => Methods.TryGetValue(name, out var m) ? m : null;
+
+    /// <summary>
+    /// Метаданные метода (имена параметров + русские имена типов) для LSP.
+    /// <c>null</c>, если метод синтетический и имён не имеет (fallback на
+    /// <see cref="GetMethod"/> + позиционные имена <c>a{i}</c>).
+    /// </summary>
+    public PlatformMethod? GetMethodInfo(string name)
+        => MethodInfo is not null && MethodInfo.TryGetValue(name, out var m) ? m : null;
 }

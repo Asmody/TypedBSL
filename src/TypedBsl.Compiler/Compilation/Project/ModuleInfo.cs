@@ -14,4 +14,6 @@ public sealed record ModuleInfo(
     ModuleAst Ast,
     IReadOnlyList<string> Usings,
     string? ConfigPath = null,
-    string? SourceText = null);
+    string? SourceText = null,
+    bool External = false,
+    string? Target = null);

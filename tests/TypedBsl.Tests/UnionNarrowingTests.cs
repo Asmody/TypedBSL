@@ -54,6 +54,37 @@ public class UnionNarrowingTests
         Assert.Empty(diags);
     }
 
+    // ───────────── P2-1f: narrowing платформенных типов ─────────────
+
+    [Fact]
+    public void TypeOf_Guard_Narrows_Platform_Type()
+    {
+        var diags = Analyze("""
+        Функция F(X: Запрос | Массив): Число
+            Если ТипЗнч(X) = Тип("Запрос") Тогда
+                R = X.Выполнить();
+                Возврат 1;
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void TypeOf_Neq_Guard_Removes_Type_From_Union()
+    {
+        var diags = Analyze("""
+        Функция F(X: Запрос | Массив): Число
+            Если ТипЗнч(X) <> Тип("Запрос") Тогда
+                Возврат X.Количество();
+            КонецЕсли;
+            Возврат 0;
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
     [Fact]
     public void ElseIf_Chain_Narrows_Sequentially()
     {

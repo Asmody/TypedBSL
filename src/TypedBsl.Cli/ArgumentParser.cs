@@ -22,11 +22,13 @@ public static class ArgumentParser
         string? outputPath = null;
         string? projectPath = null;
         string? outputDir = null;
+        string? genExternInput = null;
         var showTree = false;
         var showTokens = false;
         var diagnosticsOnly = false;
         var force = false;
         var strict = false;
+        var lint = false;
         var noDirectives = false;
         var showVersion = false;
         var showHelp = false;
@@ -66,6 +68,12 @@ public static class ArgumentParser
                     outputDir = outDir;
                     break;
 
+                case "--gen-extern":
+                    if (!TryTakeValue(args, ref i, inlineValue, out var genPath, out var gerr))
+                        return Fail(gerr);
+                    genExternInput = genPath;
+                    break;
+
                 case "--module-type":
                     if (!TryTakeValue(args, ref i, inlineValue, out var mType, out err))
                         return Fail(err);
@@ -97,6 +105,11 @@ public static class ArgumentParser
                 case "--strict":
                     RejectInlineValue(inlineValue, "--strict", warnings);
                     strict = true;
+                    break;
+
+                case "--lint":
+                    RejectInlineValue(inlineValue, "--lint", warnings);
+                    lint = true;
                     break;
 
                 case "--no-directives":
@@ -137,8 +150,8 @@ public static class ArgumentParser
         }
 
         return new ParsedArgs(
-            sourcePath, outputPath, projectPath, outputDir,
-            showTree, showTokens, diagnosticsOnly, force, strict,
+            sourcePath, outputPath, projectPath, outputDir, genExternInput,
+            showTree, showTokens, diagnosticsOnly, force, strict, lint,
             noDirectives, moduleKind, showVersion, showHelp,
             warnings, null);
     }
@@ -185,8 +198,8 @@ public static class ArgumentParser
     }
 
     private static ParsedArgs Fail(string error) => new(
-        null, null, null, null,
-        false, false, false, false, false, false,
+        null, null, null, null, null,
+        false, false, false, false, false, false, false,
         ModuleKind.Server, false, false,
         Array.Empty<string>(), error);
 }

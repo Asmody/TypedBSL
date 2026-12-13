@@ -41,12 +41,60 @@
     }
   },
   "types": {
+    "Массив": {
+      "methods": {
+        "Получить": {
+          "name_en": "Get",
+          "params": [{ "name": "Индекс", "type": "Число" }],
+          "return": "$Element"
+        },
+        "Добавить": {
+          "name_en": "Add",
+          "params": [{ "name": "Значение", "type": "$Element", "optional": true }],
+          "return": "Неопределено"
+        },
+        "Вставить": {
+          "name_en": "Insert",
+          "params": [
+            { "name": "Индекс", "type": "Число" },
+            { "name": "Значение", "type": "$Element", "optional": true }
+          ],
+          "return": "Неопределено"
+        },
+        "Найти": {
+          "name_en": "Find",
+          "params": [{ "name": "Значение", "type": "$Element" }],
+          "return": "Число"
+        },
+        "Установить": {
+          "name_en": "Set",
+          "params": [
+            { "name": "Индекс", "type": "Число" },
+            { "name": "Значение", "type": "$Element" }
+          ],
+          "return": "Неопределено"
+        }
+      }
+    },
     "Соответствие": {
       "methods": {
         "Получить": {
           "name_en": "Get",
-          "params": [{ "name": "Ключ", "type": "Любое" }],
-          "return": "Любое"
+          "params": [{ "name": "Ключ", "type": "$Key" }],
+          "return": "$Value"
+        },
+        "Вставить": {
+          "name_en": "Insert",
+          "params": [
+            { "name": "Ключ", "type": "$Key" },
+            { "name": "Значение", "type": "$Value", "optional": true }
+          ],
+          "return": "Неопределено"
+        },
+        "Удалить": {
+          "name_en": "Delete",
+          "params": [{ "name": "Ключ", "type": "$Key" }],
+          "return": "Неопределено"
         }
       }
     },

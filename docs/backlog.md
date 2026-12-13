@@ -73,9 +73,10 @@
 
 | # | Пункт | Комментарий |
 |---|---|---|
-| P2-7 | **Generic-сигнатуры платформенных методов** | `M.Получить(k): V` на `Соответствие<K, V>`, `A.Получить(i): T` / `A.Добавить(x: T)` на `Массив<T>`. Требует расширения JSON (`"params": ["K"], "return": "V"`) и `TypeOfCall` с TypeVar-unification. Закрывает `Любое`. |
+| P2-7 | ✅ **Generic-сигнатуры платформенных методов** | `M.Получить(k): V`, `A.Получить(i): T`, `A.Добавить(x): T`, `M.Вставить(k, v)`. Плейсхолдеры `$Element`/`$Key`/`$Value` в `platform-overrides.json` (по образцу `$RowType`), разворачиваются в `PlatformTypeRegistry.ResolveTypeName` + подстановка в `TypeOfCall`. |
+| P2-7a | ✅ **Platform-методы: имена параметров + русские имена типов в LSP** | `PlatformType` несёт `MethodInfo` (`PlatformMethod`). Signature help показывает `ИмяРеквизита: Строка, ЗначениеРеквизита: Любое`, а не `a0: String, a1: ?`. |
 | P2-3b | **Intrinsics на `MapType`** | `.Преобразовать(pair => …)`, `.Фильтр(…)`, `.Свернуть(…)` на `Соответствие<K, V>` (сейчас — только `Для Каждого` + аккумулирование в `Массив`). |
-| P2-1f | **Platform-type narrowing** | `ТипЗнч(X) = Тип("Запрос")` → `X: Запрос`. Требует распознавания `ТипЗнч`/`Тип` как guard (сейчас `MatchTypeGuard` принимает только `ЭтоТипЗнч` и `<> Неопределено`). |
+| P2-1f | ✅ **Platform-type narrowing** | `ТипЗнч(X) = Тип("Запрос")` / `<>` распознаётся в `MatchTypeGuard` → сужение до `NamedType`/`PlatformType`/primitive. |
 | P2-2y | **Platform-types в patterns** | `Когда Запрос => …` для `X: Запрос \| Массив`. Требует `ТипЗнч(X) = Тип("Запрос")` в desugar. |
 | P2-4 | **Client-context record methods** | Методы Records в `&НаКлиенте` (сейчас работают только конструкторы, helper'ы эмитятся в серверный контекст). Fixpoint по контекстам, per-context helpers. |
 | P2-5 | **Cross-module field-functions** | `H.F(args)` где `H` — field из другого модуля. |
@@ -98,23 +99,29 @@
 > ⚠️ **Набросок.** Решение по формату и подходу не финальное. Направление —
 > `.d.tbsl` (по аналогии с TypeScript `.d.ts`), а не `.tbsd`. Детали прогоняются
 > через два барьера (см. AGENTS.md).
+>
+> 📁 **Хранение.** `.d.tbsl` — артефакт только для компилятора/LSP: 1С их не
+> загружает и не экспортирует. Поэтому хранить их **вне дерева конфигурации 1С** —
+> в отдельной папке рядом с `typedbsl.json` (например, `extern/`), как `.d.ts` в
+> `types/` (не в `node_modules`). Генератор (E7) пишет туда же — файлы не попадают
+> в 1С и не теряются при выгрузке конфигурации.
 
 ### MVP (v0.4.0) — декларации вручную
 
 | # | Пункт | Комментарий |
 |---|---|---|
-| E1 | **Манифест: `external` / `target`** | В `ModuleEntry` (`Compilation/ProjectManifest.cs`) добавить `external: bool` и `target: string?`. `name` обязан совпадать с `<Name>` объекта (`CommonModule.<Name>` для MVP). Обратно совместимо: System.Text.Json уже игнорирует неизвестные поля. |
-| E2 | **Модуль-декларация (`.d.tbsl`)** | Флаг external на модели модуля (`CompiledModule`/`ProjectContext`). Пустые тела уже парсятся (`subCodeBlock : subVars? codeBlock`, `codeBlock : (statement \| preprocessor)*`). Пропуск кодогенерации для external-модулей. Валидация: external-модуль не должен содержать тел/переменных. |
-| E3 | **Резолвинг `#Использовать "_JSON"` → типизация `_JSON.Метод(...)`** | External-модуль регистрируется в `ProjectSymbolTable` с сигнатурами (как обычный модуль, но без тел). Модульный вызов `_JSON.ИзСтроки(...)` типизируется по объявленной сигнатуре. Без `#Использовать` — по-прежнему `Unknown` (осознанно). Точка интеграции — там же, где типизируются cross-module вызовы `.tbsl`; P2-5 — смежная задача. |
+| E1 | ✅ **Манифест: `external` / `target`** | В `ModuleEntry` добавлены `external: bool` и `target: string?` (обратно совместимо). `name` обязан совпадать с `<Name>` объекта. |
+| E2 | ✅ **Модуль-декларация (`.d.tbsl`)** | Флаг `External` на `ModuleInfo`. Пропуск codegen'а в `ProjectPipeline` (external-модуль не эмитится в BSL). Валидация в `LoadProjectPass`: external-модуль без top-level кода и без тел функций. |
+| E3 | ✅ **Резолвинг `#Использовать "_JSON"` → типизация `_JSON.Метод(...)`** | Работает «бесплатно»: `ProjectSymbolTable.Build` уже регистрирует `Экспорт`-функции всех модулей, `HandleCrossModuleCall` резолвит их. Без `#Использовать` — `Unknown` (осознанно). |
 
 ### Phase 2 (v0.5.0) — генератор из bsldoc
 
 | # | Пункт | Комментарий |
 |---|---|---|
-| E4 | **CLI `gen-extern` + извлечение сигнатур** | Читает `CommonModules/<Name>/Ext/Module.bsl`, берёт только `Экспорт` функции/процедуры; параметры, `Знач`, default-значения — из сигнатуры. |
-| E5 | **bsldoc-парсер (std453)** | `//Параметры:` / `//Parameters:`, `//Возвращаемое значение:` / `//Returns:`. Ведущие дефисы, табы, `,` и `\|`, `Массив из X`, `<Булево>`, `Дата (момент времени)`. |
-| E6 | **Маппинг типов + словарь** | Расширяемый JSON-словарь платформенных типов. `Булево/Число/Строка/Дата/Неопределено/Null` → тот же тип; `Произвольный/Любое` → без аннотации; `A, B, A \| B` → union; `Массив из X` → `Массив<X>`; metadata-тип только с суффиксом (`СправочникСсылка.Номенклатура`), иначе — без аннотации. |
-| E7 | **Эмиттер `.d.tbsl` + `typedbsl.json` + отчёт** | Генерация `.d.tbsl`; идемпотентное добавление `external: true` в манифест; отчёт о неизвестных типах для ручной доработки. |
+| E4 | ✅ **CLI `--gen-extern` + извлечение сигнатур** | `ExternDeclarationGenerator`: читает BSL, берёт только `Экспорт` функции/процедуры; параметры, `Знач`, default — из сигнатуры. CLI: `typedbsl --gen-extern file.bsl [--out file.d.tbsl]`. |
+| E5 | ✅ **bsldoc-парсер (std453)** | `BslDocParser`: `//Параметры:`/`//Parameters:`, `//Возвращаемое значение:`/`//Returns:`. Ведущие `*`, дефисы/em-dash, `,` и `\|`, `Массив из X`, `<Булево>`, `Дата (момент времени)`. |
+| E6 | ✅ **Маппинг типов** | `BslDocTypeMapper`: словарь простых типов + `Массив из X` → `Массив<X>`, union через `,`/`\|`, metadata-тип по суффиксу через `PlatformTypeFactory.IsPlatformRefType`. `Любое`/`Произвольный` → без аннотации; прочее → unknown (в отчёт). Словарь пока static — вынести в JSON (E6a) при необходимости. |
+| E7 | ✅ **Эмиттер `.d.tbsl` + отчёт** | Генерация `.d.tbsl` + отчёт о неизвестных типах (stderr). Осталось: идемпотентное добавление `external: true` в `typedbsl.json`. |
 
 ## P3 — ergonomics и записи (v0.5.0)
 
@@ -159,7 +166,8 @@
 | P4-10 | **Валидация `platform-functions.json` в CI** | Тест на каждое `return`/`params`. |
 | P4-11 | **Список зарезервированных слов в README** | `Raise`, `Function`, `If`, … |
 | P4-12 | **Multiline-строки в отдельный lexer mode** | Устранит ограничение union-через-перенос. |
-| P4-14 | **Линтер-правила** | `Перем X: Неопределено;` и т.п. — вынести в `--lint`. |
+| P4-14 | **Линтер-правила** | ✅ Каркас `SemanticAnalyzer.Lint.cs` + 5 правил (unused type param → Warning, function без return type → Warning, declared return без `Возврат` → Error, `Прервать`/`Продолжить` вне цикла → Error, недостижимый код → Warning). `--lint` в single-file и project-режиме. Осталось: unused local/param (нужен collector идентификаторов), `--lint` в LSP. |
+| P4-14a | **Lint: эскалация missing-return-annotation в strict** | Миграция к модели «strict = Error, без = Warning» вместо `--lint`: в `CheckMissingReturnAnnotation` заменить `Warn(...)` → `TypeErrorOrWarn(...)`. Затем обновить фикстуры, где `Функция` без `: Тип` (codegen-тесты + `Assert.Empty(diags)`-тесты), и поправить тест `Function_Without_Return_Annotation_Is_Warning_Even_In_Strict`. Разовый breaking change — делать отдельно, осознанно. |
 | P4-22 | **LSP: API OmniSharp 0.19.x + union-типы** | Чеклист в `docs/lsp-api.md`. |
 | P4-23 | **tmLanguage: Unicode word boundaries** | `\b` в Oniguruma — только ASCII. |
 
@@ -197,7 +205,7 @@
 |---|---|---|
 | P2-9 | `Alias` (structural + functional) | `Record` покрывает; Alias нужен только для `(Структура) => Массив<Строка>`. |
 | P3-12 | Alias generic | Только после unions. |
-| P2-12 | **Metadata reading** | Пользовательские реквизиты, табличные части, измерения/ресурсы (`Configuration.xml` / `ConfigDumpInfo.xml`). ~2–3 месяца. Только если будет запрос от пользователей (после P2-11). |
+| P2-12 | **Metadata reading** | ✅ Читается выгрузка Designer (`Configuration.xml` + Catalogs/Documents/Enums/InformationRegisters/AccumulationRegisters/ChartsOfCharacteristicTypes): реквизиты, ТЧ, значения перечислений, измерения/ресурсы регистров, реквизиты ПВХ. Осталось: `ПланыСчетов`, `БизнесПроцессы`, `Задачи`; EDT (`*.mdo`, P5-21); `Метаданные`-рефлексия. |
 
 
 

@@ -79,8 +79,11 @@ public static class TypeMembers
         foreach (var f in pt.Fields)
             yield return new MemberInfo(f.Name, f.Type, MemberKind.Field);
         foreach (var (name, type) in pt.Methods)
-            yield return new MemberInfo(name, type, MemberKind.Method,
-                Signature: BuildRecordMethodSignature(name, type));
+        {
+            var sig = pt.GetMethodInfo(name)?.Signature
+                ?? BuildRecordMethodSignature(name, type);
+            yield return new MemberInfo(name, type, MemberKind.Method, Signature: sig);
+        }
     }
 
     private static string BuildRecordMethodSignature(

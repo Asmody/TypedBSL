@@ -113,7 +113,7 @@ public class PlatformTypeSemanticTests
     [Fact]
     public void Array_Insert_Wrong_Arg_Type_Is_Error()
     {
-        // Массив.Вставить(Число, Любое) — передаём Строку первым
+        // Массив.Вставить(Число, T) — передаём Строку первым аргументом.
         var diags = Analyze("""
         Процедура Тест()
             Массив = Новый Массив;
@@ -123,6 +123,31 @@ public class PlatformTypeSemanticTests
         Assert.Contains(diags, d =>
             d.Severity == DiagnosticSeverity.Error &&
             d.Message.Contains("Argument 1"));
+    }
+
+    [Fact]
+    public void Array_Get_Returns_Element_Type()
+    {
+        // P2-7: A.Получить(i) → T (элемент Массив<T>).
+        var diags = Analyze("""
+        Функция F(A: Массив<Число>): Число
+            Возврат A.Получить(0);
+        КонецФункции
+        """);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Array_Add_Wrong_Element_Type_Is_Error()
+    {
+        // P2-7: A.Добавить(x) — x должен быть T (элемент Массив<T>).
+        var diags = Analyze("""
+        Процедура Тест()
+            A: Массив<Число> = Новый Массив;
+            A.Добавить("строка");
+        КонецПроцедуры
+        """);
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error);
     }
 
     [Fact]

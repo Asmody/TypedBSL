@@ -17,7 +17,7 @@ namespace TypedBsl.Compiler.Compilation.Project;
 /// </summary>
 public sealed class ProjectPipeline
 {
-    public ProjectPipelineResult Run(string manifestPath, bool isStrict = false)
+    public ProjectPipelineResult Run(string manifestPath, bool isStrict = false, bool lint = false)
     {
         var fullManifestPath = Path.GetFullPath(manifestPath);
         var manifestDir = Path.GetDirectoryName(fullManifestPath)
@@ -70,7 +70,7 @@ public sealed class ProjectPipeline
 
         foreach (var m in ctx.Modules)
         {
-            var (finalAst, comments, moduleDiags) = ProcessModule(m, ctx);
+            var (finalAst, comments, moduleDiags) = ProcessModule(m, ctx, lint);
             allDiags.AddRange(moduleDiags);
             if (HasErrors(moduleDiags))
                 return new ProjectPipelineResult(Array.Empty<CompiledModule>(), allDiags);
@@ -101,9 +101,12 @@ public sealed class ProjectPipeline
                 rt.Name, rt.Kind, cg.Code, rt.Name + ".bsl"));
         }
 
-        // User-модули — с сохранением структуры
+        // User-модули — с сохранением структуры. External-декларации (.d.tbsl)
+        // пропускаем: они только для анализа, BSL для них не генерируется.
         foreach (var m in ctx.Modules)
         {
+            if (m.External) continue;
+
             var dispatcher = DispatcherFor(m.Kind);
             var cg = new BslCodeGenerator().Generate(
                 finalAsts[m.Name],
@@ -134,7 +137,7 @@ public sealed class ProjectPipeline
     };
 
     private static (ModuleAst Final, CommentAttachments Comments, IReadOnlyList<Diagnostic> Diags)
-        ProcessModule(ModuleInfo module, ProjectContext project)
+        ProcessModule(ModuleInfo module, ProjectContext project, bool lint)
     {
         var passCtx = new PassContext(
             project.IsStrict,
@@ -150,7 +153,7 @@ public sealed class ProjectPipeline
         new UfcsDesugarPass(),
         new RecordDesugarPass(),
         new ResolveModuleContextPass(),
-        new SemanticAnalyzePass(project),
+        new SemanticAnalyzePass(project, lint: lint),
         new MatchDesugarPass(),
         new RecordResolvePass(),
         new ContextValidatePass(),

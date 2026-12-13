@@ -22,33 +22,25 @@ public sealed class CompilationPipeline
     /// Recheck доступен через <see cref="CreateWithRecheck"/> для отладки самого
     /// компилятора.
     /// </summary>
-    public static CompilationPipeline CreateDefault() => new(new IAstPass[]
-    {
-        new CommentCapturePass(),
-        new ControlCommentApplyPass(),
-        new LetDesugarPass(),
-        new UfcsDesugarPass(),
-        new RecordDesugarPass(),
-        new ResolveModuleContextPass(),
-        new SemanticAnalyzePass(),
-        new MatchDesugarPass(),
-        new RecordResolvePass(),
-        new ContextValidatePass(),
-        new RecordMethodCallDesugarPass(),
-        new EscapeAnalysisPass(),
-        new InlineArrayDesugarPass(),
-        new InlineStructDesugarPass(),
-        new DefunctionalizePass(),
-        new LambdaMaterializerPass(),
-        new RewriteHoFBodiesPass(),
-    });
+    public static CompilationPipeline CreateDefault() => new(BuildPasses(lint: false));
+
+    /// <summary>
+    /// Пайплайн с lint-проверками корректности (P4-14): неиспользуемый
+    /// generic-параметр, функция без аннотации возврата, объявленный тип
+    /// возврата без <c>Возврат</c>. Опционально — не в <see cref="CreateDefault"/>,
+    /// чтобы не ломать существующий (пермиссивный) код.
+    /// </summary>
+    public static CompilationPipeline CreateWithLint() => new(BuildPasses(lint: true));
 
     /// <summary>
     /// Debug-вариант: добавляет <c>SemanticRecheckPass</c> в конец. Диагностики
     /// будут содержать ложные срабатывания на generic и на lowering-выхлопе —
     /// включать только осознанно, при разработке lowering-проходов.
     /// </summary>
-    public static CompilationPipeline CreateWithRecheck() => new(new IAstPass[]
+    public static CompilationPipeline CreateWithRecheck()
+        => new(BuildPasses(lint: false).Append(new SemanticRecheckPass()).ToArray());
+
+    private static IAstPass[] BuildPasses(bool lint) => new IAstPass[]
     {
         new CommentCapturePass(),
         new ControlCommentApplyPass(),
@@ -56,7 +48,7 @@ public sealed class CompilationPipeline
         new UfcsDesugarPass(),
         new RecordDesugarPass(),
         new ResolveModuleContextPass(),
-        new SemanticAnalyzePass(),
+        new SemanticAnalyzePass(lint: lint),
         new MatchDesugarPass(),
         new RecordResolvePass(),
         new ContextValidatePass(),
@@ -67,8 +59,7 @@ public sealed class CompilationPipeline
         new DefunctionalizePass(),
         new LambdaMaterializerPass(),
         new RewriteHoFBodiesPass(),
-        new SemanticRecheckPass(),
-    });
+    };
 
     public PipelineResult Run(
         ModuleAst module,

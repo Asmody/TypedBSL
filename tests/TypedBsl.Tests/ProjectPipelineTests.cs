@@ -56,6 +56,78 @@ public class ProjectPipelineTests
         Assert.Contains("Возврат X * 2;", result.Modules[0].Code);
     }
 
+    // ───────────── External declarations (.d.tbsl) ─────────────
+
+    [Fact]
+    public void External_Module_Is_Resolved_And_Not_Emitted()
+    {
+        using var p = new TempProject("""
+        { "version": 1, "modules": [
+            { "file": "extern/_JSON.d.tbsl", "name": "_JSON", "external": true, "kind": "server-common" },
+            { "file": "Main.tbsl", "name": "Main", "kind": "server-common" }
+        ] }
+        """);
+        p.Write("extern/_JSON.d.tbsl", """
+        Функция ИзСтроки(СтрокаJSON: Строка): Строка Экспорт
+        КонецФункции
+        """);
+        p.Write("Main.tbsl", """
+        #Использовать "_JSON"
+        Функция Разобрать(): Строка Экспорт
+            Возврат _JSON.ИзСтроки("{}");
+        КонецФункции
+        """);
+
+        var result = new ProjectPipeline().Run(p.ManifestPath);
+        Assert.False(result.HasErrors, string.Join("; ", result.Diagnostics));
+        // Декларация не эмитится в BSL.
+        Assert.DoesNotContain(result.Modules, m => m.Name == "_JSON");
+        Assert.Contains(result.Modules, m => m.Name == "Main");
+    }
+
+    [Fact]
+    public void External_Module_Return_Type_Is_Checked()
+    {
+        using var p = new TempProject("""
+        { "version": 1, "modules": [
+            { "file": "extern/_JSON.d.tbsl", "name": "_JSON", "external": true, "kind": "server-common" },
+            { "file": "Main.tbsl", "name": "Main", "kind": "server-common" }
+        ] }
+        """);
+        p.Write("extern/_JSON.d.tbsl", """
+        Функция ИзСтроки(СтрокаJSON: Строка): Строка Экспорт
+        КонецФункции
+        """);
+        p.Write("Main.tbsl", """
+        #Использовать "_JSON"
+        Функция Разобрать(): Число Экспорт
+            Возврат _JSON.ИзСтроки("{}");
+        КонецФункции
+        """);
+
+        var result = new ProjectPipeline().Run(p.ManifestPath, isStrict: true);
+        Assert.True(result.HasErrors);
+    }
+
+    [Fact]
+    public void External_Module_With_Body_Is_Error()
+    {
+        using var p = new TempProject("""
+        { "version": 1, "modules": [
+            { "file": "extern/_JSON.d.tbsl", "name": "_JSON", "external": true, "kind": "server-common" }
+        ] }
+        """);
+        p.Write("extern/_JSON.d.tbsl", """
+        Функция ИзСтроки(СтрокаJSON: Строка): Строка Экспорт
+            Возврат СтрокаJSON;
+        КонецФункции
+        """);
+
+        var result = new ProjectPipeline().Run(p.ManifestPath);
+        Assert.True(result.HasErrors);
+        Assert.Contains(result.Diagnostics, d => d.Message.Contains("empty body"));
+    }
+
     [Fact]
     public void Compiles_Multiple_Modules()
     {

@@ -202,6 +202,7 @@ public sealed class MetadataIndex
         {
             "СправочникОбъект" => "Catalog",
             "ДокументОбъект" => "Document",
+            "ПланВидовХарактеристикОбъект" => "ChartOfCharacteristicTypes",
             _ => (string?)null,
         };
 
@@ -213,6 +214,7 @@ public sealed class MetadataIndex
             {
                 "СправочникСсылка" or "СправочникВыборка" => "Catalog",
                 "ДокументСсылка" or "ДокументВыборка" => "Document",
+                "ПланВидовХарактеристикСсылка" => "ChartOfCharacteristicTypes",
                 _ => (string?)null,
             };
             if (kindForRef is null) return null;

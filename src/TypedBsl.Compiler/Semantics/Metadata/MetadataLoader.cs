@@ -36,6 +36,7 @@ public static class MetadataLoader
         LoadDirectory(index, Path.Combine(configDir, "Enums"), "Enum");
         LoadDirectory(index, Path.Combine(configDir, "InformationRegisters"), "InformationRegister");
         LoadDirectory(index, Path.Combine(configDir, "AccumulationRegisters"), "AccumulationRegister");
+        LoadDirectory(index, Path.Combine(configDir, "ChartsOfCharacteristicTypes"), "ChartOfCharacteristicTypes");
 
         return index;
     }

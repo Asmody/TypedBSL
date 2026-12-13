@@ -157,6 +157,25 @@ public class MetadataIntegrationTests
         </MetaDataObject>
         """;
 
+    // ChartsOfCharacteristicTypes/ДополнительныеРеквизитыИСведения.xml
+    private const string ChartOfCharacteristicTypesXml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+                        xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.18">
+            <ChartOfCharacteristicTypes uuid="cccc1111-2222-3333-4444-555555555555">
+                <Properties><Name>ДополнительныеРеквизитыИСведения</Name></Properties>
+                <ChildObjects>
+                    <Attribute uuid="cccc1111-0000-0000-0000-000000000001">
+                        <Properties>
+                            <Name>НаименованиеКраткое</Name>
+                            <Type><v8:Type>xs:string</v8:Type></Type>
+                        </Properties>
+                    </Attribute>
+                </ChildObjects>
+            </ChartOfCharacteristicTypes>
+        </MetaDataObject>
+        """;
+
     private static string CreateProject(bool withMetadata)
     {
         var dir = Path.Combine(Path.GetTempPath(), "mdtest_" + Guid.NewGuid().ToString("N"));
@@ -169,6 +188,7 @@ public class MetadataIntegrationTests
             WriteFile(dir, "Documents/ЗаказКлиента.xml", DocumentOrderXml);
             WriteFile(dir, "Enums/СтатусыЗаказовКлиентов.xml", EnumStatusesXml);
             WriteFile(dir, "AccumulationRegisters/ТоварыНаСкладах.xml", AccumRegisterXml);
+            WriteFile(dir, "ChartsOfCharacteristicTypes/ДополнительныеРеквизитыИСведения.xml", ChartOfCharacteristicTypesXml);
         }
         return dir;
     }
@@ -284,6 +304,46 @@ public class MetadataIntegrationTests
         var diags = AnalyzeWithMetadata("""
         Функция F(): ПеречислениеСсылка.СтатусыЗаказовКлиентов
             Возврат Перечисления.СтатусыЗаказовКлиентов.НетуТакого;
+        КонецФункции
+        """, withMetadata: true);
+        Assert.Contains(diags, d =>
+            d.Severity == DiagnosticSeverity.Error &&
+            d.Message.Contains("НетуТакого"));
+    }
+
+    // ───────────── ПВХ (ChartOfCharacteristicTypes) ─────────────
+
+    [Fact]
+    public void ChartOfCharacteristicTypesRef_StandardField_Available()
+    {
+        // Стандартное поле (Наименование) — из platform-types.json через специализацию.
+        var diags = AnalyzeWithMetadata("""
+        Функция F(X: ПланВидовХарактеристикСсылка.ДополнительныеРеквизитыИСведения): Строка
+            Возврат X.Наименование;
+        КонецФункции
+        """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void ChartOfCharacteristicTypesRef_CustomAttribute_Available()
+    {
+        // Пользовательский реквизит (НаименованиеКраткое) — из ChartsOfCharacteristicTypes/*.xml.
+        var diags = AnalyzeWithMetadata("""
+        Функция F(X: ПланВидовХарактеристикСсылка.ДополнительныеРеквизитыИСведения): Строка
+            Возврат X.НаименованиеКраткое;
+        КонецФункции
+        """, withMetadata: true);
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void ChartOfCharacteristicTypesRef_Typo_IsError()
+    {
+        // HasUnknownFields = false после обогащения → опечатка = Error.
+        var diags = AnalyzeWithMetadata("""
+        Функция F(X: ПланВидовХарактеристикСсылка.ДополнительныеРеквизитыИСведения): Строка
+            Возврат X.НетуТакого;
         КонецФункции
         """, withMetadata: true);
         Assert.Contains(diags, d =>

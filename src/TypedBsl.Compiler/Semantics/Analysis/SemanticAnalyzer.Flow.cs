@@ -61,6 +61,18 @@ public sealed partial class SemanticAnalyzer
             return (varArg.Name, rt, negated, original.Kind);
         }
 
+        // ТипЗнч(X) = Тип("Запрос")  /  ТипЗнч(X) <> Тип("Запрос")  (P2-1f)
+        if (core is BinaryExprAst { Op: BinaryOp.Eq or BinaryOp.Neq } typeBin)
+        {
+            if (TryMatchTypeOfGuard(typeBin) is { } tg)
+            {
+                var original = scope.Lookup(tg.VarName);
+                if (original is null) return null;
+                var finalNegated = negated ^ (typeBin.Op == BinaryOp.Neq);
+                return (tg.VarName, tg.GuardType, finalNegated, original.Kind);
+            }
+        }
+
         // X <> Неопределено  /  X = Неопределено  (или Null)
         if (core is BinaryExprAst { Op: BinaryOp.Neq or BinaryOp.Eq } bin)
         {
@@ -90,6 +102,46 @@ public sealed partial class SemanticAnalyzer
 
     private static bool IsUndefinedOrNullLiteral(ExprAst expr)
         => expr is LiteralExprAst { Kind: LiteralKind.Undefined or LiteralKind.Null };
+
+    /// <summary>
+    /// P2-1f: распознаёт <c>ТипЗнч(X) = Тип("Запрос")</c> (или <>). Одна сторона —
+    /// <c>ТипЗнч(X)</c>, другая — <c>Тип("имя")</c> со строковым литералом.
+    /// Возвращает имя переменной и резолвнутый тип (NamedType/PlatformType/primitive).
+    /// </summary>
+    private static (string VarName, Type GuardType)? TryMatchTypeOfGuard(BinaryExprAst bin)
+    {
+        if (TryGetTypeOfVar(bin.Left, out var lVar) && TryGetTypeNameArg(bin.Right, out var rType))
+            return (lVar, rType);
+        if (TryGetTypeOfVar(bin.Right, out var rVar) && TryGetTypeNameArg(bin.Left, out var lType))
+            return (rVar, lType);
+        return null;
+    }
+
+    private static bool TryGetTypeOfVar(ExprAst expr, out string varName)
+    {
+        varName = "";
+        if (expr is CallExprAst { Target: IdentifierExprAst { Name: "ТипЗнч" }, Arguments: [IdentifierExprAst id] })
+        {
+            varName = id.Name;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryGetTypeNameArg(ExprAst expr, out Type type)
+    {
+        type = Type.Unknown;
+        if (expr is CallExprAst { Target: IdentifierExprAst { Name: "Тип" }, Arguments: [LiteralExprAst { Kind: LiteralKind.String } lit] }
+            && lit.Value is { } raw)
+        {
+            var s = raw.ToString()!;
+            if (s.Length >= 2 && s[0] == '"' && s[^1] == '"')
+                s = s[1..^1];
+            type = TypeConversion.FromName(s);
+            return true;
+        }
+        return false;
+    }
 
     /// <summary>
     /// Резолвит второй аргумент <c>ЭтоТипЗнч</c>:

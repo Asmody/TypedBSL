@@ -23,6 +23,7 @@ public sealed partial class SemanticAnalyzer
     private (SourceSpan Span, Scope Scope)[]? _scopeListSorted;
         
     private readonly bool _strict;
+    private readonly bool _lint;
     private readonly ProjectContext? _projectContext;
     private readonly string? _currentDispatcherModuleName;
     private string? _currentModuleName;
@@ -46,11 +47,13 @@ public sealed partial class SemanticAnalyzer
     public SemanticAnalyzer(
         bool strict = false,
         ProjectContext? projectContext = null,
-        string? currentDispatcherModuleName = null)
+        string? currentDispatcherModuleName = null,
+        bool lint = false)
     {
         _strict = strict;
         _projectContext = projectContext;
         _currentDispatcherModuleName = currentDispatcherModuleName;
+        _lint = lint;
     }
 
     public IReadOnlyList<Diagnostic> Analyze(ModuleAst module)
@@ -270,6 +273,7 @@ public sealed partial class SemanticAnalyzer
             : Type.Undefined;
 
         CheckBlock(f.Body, scope, returnType);
+        if (_lint) CheckFunctionLint(f, returnType);
     }
 
     /// <summary>

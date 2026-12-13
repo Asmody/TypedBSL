@@ -143,4 +143,40 @@ public class PlatformTypeFactoryTests
         Assert.Null(PlatformTypeFactory.ElementTypeOfManager("СправочникСсылка.Номенклатура"));
         Assert.Null(PlatformTypeFactory.ElementTypeOfManager("ПростоеИмя"));
     }
+
+    // ───────────── MethodInfo (P2-7a) ─────────────
+
+    [Fact]
+    public void PlatformMethod_Info_Preserves_Param_Names_And_Russian_Types()
+    {
+        var rt = PlatformTypeFactory.ResolveManager("Справочники", "Номенклатура");
+        Assert.NotNull(rt);
+
+        // Раньше (до P2-7a) здесь терялись имена: signature help показывал
+        // "a0: String, a1: ?" вместо "ИмяРеквизита: Строка, ЗначениеРеквизита: Любое".
+        var mi = rt!.GetMethodInfo("НайтиПоРеквизиту");
+        Assert.NotNull(mi);
+        Assert.Equal("ИмяРеквизита", mi!.Params[0].Name);
+        Assert.Equal("Строка", mi.Params[0].TypeName);
+        Assert.Equal("ЗначениеРеквизита", mi.Params[1].Name);
+        Assert.Equal("Любое", mi.Params[1].TypeName);
+
+        // Сигнатура — специализированная (плейсхолдер заменён на имя сущности),
+        // с русскими именами типов и " | Неопределено" для nullable-возврата.
+        Assert.Contains("ИмяРеквизита: Строка", mi.Signature);
+        Assert.Contains("ЗначениеРеквизита: Любое", mi.Signature);
+        Assert.Contains("СправочникСсылка.Номенклатура", mi.Signature);
+        Assert.DoesNotContain("<Имя справочника>", mi.Signature);
+    }
+
+    [Fact]
+    public void PlatformMethod_Info_Override_НайтиПоКоду_Keeps_Код_Param()
+    {
+        var rt = PlatformTypeFactory.ResolveManager("Справочники", "Номенклатура");
+        var mi = rt!.GetMethodInfo("НайтиПоКоду");
+        Assert.NotNull(mi);
+        Assert.Equal("Код", mi!.Params[0].Name);
+        Assert.Equal("Строка", mi.Params[0].TypeName);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.String, mi.Params[0].Type);
+    }
 }

@@ -156,6 +156,9 @@ public static class PlatformTypeFactory
             ["ДокументВыборка"] = "<Имя документа>",
             ["ПеречислениеМенеджер"] = "<Имя перечисления>",
             ["ПеречислениеСсылка"] = "<Имя перечисления>",
+            ["ПланВидовХарактеристикМенеджер"] = "<Имя плана видов характеристик>",
+            ["ПланВидовХарактеристикСсылка"] = "<Имя плана видов характеристик>",
+            ["ПланВидовХарактеристикОбъект"] = "<Имя плана видов характеристик>",
         };
 
     /// <summary>
@@ -178,8 +181,8 @@ public static class PlatformTypeFactory
             return EmptyPlatform(fullName);
 
         var fields = SpecializeProperties(info, entityName, placeholder);
-        var methods = SpecializeMethods(info, entityName, placeholder);
-        return new PlatformType(fullName, fields, methods, HasUnknownFields: true);
+        var (methods, methodInfo) = SpecializeMethods(info, entityName, placeholder);
+        return new PlatformType(fullName, fields, methods, HasUnknownFields: true, MethodInfo: methodInfo);
     }
 
     private static List<RecordField> SpecializeProperties(
@@ -200,11 +203,12 @@ public static class PlatformTypeFactory
         return fields;
     }
 
-    private static Dictionary<string, FunctionType> SpecializeMethods(
-        PlatformTypeInfo info, string entityName, string placeholder)
+    private static (Dictionary<string, FunctionType> Methods, Dictionary<string, PlatformMethod> MethodInfo)
+        SpecializeMethods(PlatformTypeInfo info, string entityName, string placeholder)
     {
         var prefix = placeholder + ".";
-        var result = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+        var methodInfo = new Dictionary<string, PlatformMethod>(StringComparer.OrdinalIgnoreCase);
         foreach (var (fullMethodName, method) in info.Methods)
         {
             if (!fullMethodName.StartsWith(prefix, StringComparison.Ordinal)) continue;
@@ -212,16 +216,39 @@ public static class PlatformTypeFactory
             if (shortName.Length == 0 || shortName.Contains('<')) continue;
 
             var ps = method.Params
-                .Select(p => ResolveSpecializedType(
-                    SpecializeTypeName(p.TypeName, entityName, placeholder)))
+                .Select(p =>
+                {
+                    var tn = SpecializeTypeName(p.TypeName, entityName, placeholder);
+                    return p with { TypeName = tn, Type = ResolveSpecializedType(tn) };
+                })
                 .ToArray();
             var retName = SpecializeTypeName(method.ReturnTypeName, entityName, placeholder);
             if (NullableReturnMethods.Contains(shortName) && !retName.Contains('|'))
                 retName += " | Неопределено";
 
-            result[shortName] = new FunctionType(ps, ResolveSpecializedType(retName));
+            var retType = ResolveSpecializedType(retName);
+            var fnType = new FunctionType(ps.Select(p => p.Type).ToArray(), retType);
+            methods[shortName] = fnType;
+            methodInfo[shortName] = new PlatformMethod(
+                shortName, method.NameEn, fnType, ps, retName, retType,
+                BuildSignature(shortName, ps, retName));
         }
-        return result;
+        return (methods, methodInfo);
+    }
+
+    private static string BuildSignature(
+        string name, IReadOnlyList<PlatformParameter> ps, string returnTypeName)
+    {
+        var parts = ps
+            .Where(p => !p.IsVariadic)
+            .Select(p =>
+            {
+                var s = $"{p.Name}: {p.TypeName}";
+                if (p.IsOptional)
+                    s += " = " + (p.Default ?? "Неопределено");
+                return s;
+            });
+        return $"{name}({string.Join(", ", parts)}): {returnTypeName}";
     }
 
     /// <summary>

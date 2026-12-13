@@ -408,7 +408,20 @@ public sealed partial class SemanticAnalyzer
                 && PlatformTypeRegistry.TryGet(platformName, out var pt)
                 && pt.Methods.TryGetValue(m.Member, out var platformMethod))
             {
-                return CheckFunctionCallArgs(platformMethod.Type, c.Arguments, scope, c.Span);
+                var fnType = platformMethod.Type;
+
+                // P2-7: подставляем type-переменные контейнера в сигнатуру метода.
+                // Массив<T>.Получить(i) → T, Соответствие<K,V>.Получить(k) → V.
+                if (TypeUnifier.HasTypeVars(fnType))
+                {
+                    var subst = new Dictionary<string, Type>(StringComparer.Ordinal);
+                    if (objType is ArrayType at) subst["$Element"] = at.Element;
+                    else if (objType is MapType mt) { subst["$Key"] = mt.Key; subst["$Value"] = mt.Value; }
+                    if (subst.Count > 0)
+                        fnType = (FunctionType)TypeUnifier.Substitute(fnType, subst);
+                }
+
+                return CheckFunctionCallArgs(fnType, c.Arguments, scope, c.Span);
             }
 
             var hasLambdaArg = HasLambdaArg(c);

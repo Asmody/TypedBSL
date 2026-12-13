@@ -7,6 +7,7 @@ using TypedBsl.Compiler.Compilation.Project;
 using TypedBsl.Compiler.Semantics;
 using TypedBsl.Compiler.Semantics.Types;
 using TypedBsl.Compiler.Semantics.Analysis;
+using TypedBsl.Compiler.Extern;
 
 var parsed = ArgumentParser.Parse(args);
 
@@ -28,6 +29,23 @@ if (parsed.ShowVersion)
 if (parsed.ShowHelp)
 {
     PrintHelp();
+    return 0;
+}
+
+// ─── gen-extern mode ───
+if (parsed.GenExternInput is not null)
+{
+    var bslSource = File.ReadAllText(parsed.GenExternInput);
+    var moduleName = InferModuleName(parsed.GenExternInput);
+    var gen = new ExternDeclarationGenerator().Generate(bslSource, moduleName);
+
+    foreach (var u in gen.UnknownTypes)
+        Console.Error.WriteLine($"Unknown type (left unannotated): {u}");
+
+    if (parsed.OutputPath is not null)
+        File.WriteAllText(parsed.OutputPath, gen.Declaration);
+    else
+        Console.Write(gen.Declaration);
     return 0;
 }
 
@@ -53,7 +71,7 @@ if (parsed.ProjectPath is not null)
         return 2;
     }
 
-    var result = new ProjectPipeline().Run(parsed.ProjectPath, isStrict: parsed.Strict);
+    var result = new ProjectPipeline().Run(parsed.ProjectPath, isStrict: parsed.Strict, lint: parsed.Lint);
 
     if (parsed.DiagnosticsOnly)
     {
@@ -160,7 +178,10 @@ if (parsed.ShowTokens)
 }
 
 var moduleAst = new AstBuilder().Build(parseResult.Tree);
-var pipelineResult = CompilationPipeline.CreateDefault()
+var pipeline = parsed.Lint
+    ? CompilationPipeline.CreateWithLint()
+    : CompilationPipeline.CreateDefault();
+var pipelineResult = pipeline
     .Run(moduleAst,
          isStrict: parsed.Strict,
          moduleKind: parsed.ModuleKind,
@@ -207,6 +228,17 @@ else
 
 return 0;
 
+static string InferModuleName(string path)
+{
+    // CommonModules/<Name>/Ext/Module.bsl → <Name>; иначе — имя файла без расширения.
+    var parts = path.Replace('/', '\\').Split('\\');
+    var idx = Array.FindIndex(
+        parts, p => p.Equals("CommonModules", StringComparison.OrdinalIgnoreCase));
+    if (idx >= 0 && idx + 1 < parts.Length)
+        return parts[idx + 1];
+    return Path.GetFileNameWithoutExtension(path);
+}
+
 static void PrintHelp()
 {
     Console.WriteLine("TypedBsl compiler — type-checked BSL with lambdas, generics and higher-order functions.");
@@ -219,11 +251,14 @@ static void PrintHelp()
     Console.WriteLine("  --out <path>          Single-file mode: write generated BSL to file");
     Console.WriteLine("  --out-dir <dir>       Project mode: output directory (required with --project)");
     Console.WriteLine("  --project <path>      Project mode: path to typedbsl.json");
+    Console.WriteLine("  --gen-extern <file>   Generate .d.tbsl declaration from a BSL module (reads bsldoc)");
     Console.WriteLine($"  --module-type <t>     {ModuleKindExtensions.ValidKindNames}");
     Console.WriteLine("                        (default: server). Single-file only.");
     Console.WriteLine("                        In project mode, kind comes from manifest/control comment.");
     Console.WriteLine("  --no-directives       Never emit &НаКлиенте/&НаСервере (single-file only)");
     Console.WriteLine("  --strict              Fail on type mismatches (default: warn)");
+    Console.WriteLine("  --lint                Enable correctness lint checks (unused type params,");
+    Console.WriteLine("                        function without return type, declared return without 'Возврат')");
     Console.WriteLine("  --tree                Print ANTLR parse tree (debug, single-file only)");
     Console.WriteLine("  --tokens              Print lexer tokens (debug, single-file only)");
     Console.WriteLine("  --diagnostics-only    Print diagnostics and exit");

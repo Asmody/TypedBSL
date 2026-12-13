@@ -58,4 +58,15 @@ public sealed class ModuleEntry
     /// </summary>
     [JsonPropertyName("config-path")]
     public string? ConfigPath { get; set; }
+
+    /// <summary>
+    /// Внешний модуль-декларация (<c>.d.tbsl</c>): только для анализа, не для
+    /// кодогенерации и не для инъекции в конфигурацию (1С их не грузит).
+    /// </summary>
+    [JsonPropertyName("external")]
+    public bool External { get; set; }
+
+    /// <summary>Объект конфигурации, которому соответствует декларация (MVP: <c>CommonModule.&lt;Name&gt;</c>).</summary>
+    [JsonPropertyName("target")]
+    public string? Target { get; set; }
 }

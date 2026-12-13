@@ -54,7 +54,7 @@ public static class PlatformTypeRegistry
             foreach (var m in entry.Methods)
             {
                 var ps = m.Params.Select(ParseParam).ToArray();
-                var returnType = TypeConversion.FromName(m.Return);
+                var returnType = ResolveTypeName(m.Return);
                 var fnType = new FunctionType(ps.Select(p => p.Type).ToArray(), returnType);
                 var sig = BuildSignature(m.Name, ps, m.Return);
                 methods[m.Name] = new PlatformMethod(
@@ -76,10 +76,26 @@ public static class PlatformTypeRegistry
     private static PlatformParameter ParseParam(ParamEntry e) => new(
         Name: e.Name,
         TypeName: e.Type,
-        Type: TypeConversion.FromName(e.Type),
+        Type: ResolveTypeName(e.Type),
         IsOptional: e.Optional,
         Default: e.Default,
         IsVariadic: e.Variadic);
+
+    /// <summary>
+    /// Плейсхолдеры контейнеров (единообразно с <c>$RowType</c>/<c>$RowArray</c> из
+    /// <see cref="TabularSectionSpec"/>): <c>$Element</c> / <c>$Key</c> / <c>$Value</c> —
+    /// тип зависит от контейнера на месте вызова, поэтому представляются
+    /// <see cref="TypeVarType"/> и подставляются в <c>SemanticAnalyzer.TypeOfCall</c>.
+    /// НЕ резолвятся в <see cref="TypeConversion.FromName"/> — это не имена типов 1С.
+    /// </summary>
+    private static Type ResolveTypeName(string typeName)
+        => typeName switch
+        {
+            "$Element" => new TypeVarType("$Element"),
+            "$Key" => new TypeVarType("$Key"),
+            "$Value" => new TypeVarType("$Value"),
+            _ => TypeConversion.FromName(typeName),
+        };
 
     private static string BuildSignature(
         string name, IReadOnlyList<PlatformParameter> ps, string returnTypeName)
@@ -136,7 +152,7 @@ public static class PlatformTypeRegistry
             foreach (var (methodName, m) in typeOverride.Methods)
             {
                 var ps = m.Params.Select(ParseParam).ToArray();
-                var returnType = TypeConversion.FromName(m.Return);
+                var returnType = ResolveTypeName(m.Return);
                 var fnType = new FunctionType(ps.Select(p => p.Type).ToArray(), returnType);
                 var sig = BuildSignature(methodName, ps, m.Return);
                 newMethods[methodName] = new PlatformMethod(

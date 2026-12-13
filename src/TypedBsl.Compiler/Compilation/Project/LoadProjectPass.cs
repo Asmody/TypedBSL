@@ -108,6 +108,20 @@ public sealed class LoadProjectPass : IProjectPass
                 continue;
             }
 
+            // Валидация external-декларации: только сигнатуры, без исполняемого кода.
+            if (entry.External)
+            {
+                if (ast.TopLevelStatements.Statements.Count > 0)
+                    diagnostics.Add(Error(
+                        $"External module '{entry.File}' must not have top-level statements."));
+                foreach (var f in ast.Declarations)
+                {
+                    if (f.Body.Statements.Count > 0)
+                        diagnostics.Add(Error(
+                            $"External module '{entry.File}': function '{f.Name}' must have an empty body."));
+                }
+            }
+
             context.AddModule(new ModuleInfo(
                 Name: name,
                 FilePath: filePath,
@@ -115,7 +129,9 @@ public sealed class LoadProjectPass : IProjectPass
                 Ast: ast with { ModuleName = name },
                 Usings: ast.UsingsOrEmpty,
                 ConfigPath: entry.ConfigPath,
-                SourceText: sourceText));
+                SourceText: sourceText,
+                External: entry.External,
+                Target: entry.Target));
         }
 
         return new ProjectPassResult(diagnostics);

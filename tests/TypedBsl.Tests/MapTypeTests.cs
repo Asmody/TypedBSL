@@ -274,10 +274,9 @@ public class MapTypeTests
     }
 
     [Fact]
-    public void Map_Insert_Accepts_Anything()
+    public void Map_Insert_Checks_Key_And_Value_Types()
     {
-        // Реестр платформенных методов: Вставить(Любое, Любое).
-        // Проверка K/V — P2-7, не P2-3. Здесь — не падает.
+        // P2-7: Вставить(K, V) — K и V берутся из Соответствие<K, V>.
         var diags = Analyze("""
         Функция F(M: Соответствие<Строка, Число>)
             M.Вставить("ключ", 42);
@@ -287,15 +286,38 @@ public class MapTypeTests
     }
 
     [Fact]
-    public void Map_Get_Returns_Unknown_Assignable_Anywhere()
+    public void Map_Insert_Wrong_Key_Type_Is_Error()
     {
-        // M.Получить(k) → Любое (Unknown). Присваивается в любой тип.
         var diags = Analyze("""
-        Функция F(M: Соответствие<Строка, Число>): Строка
-            Возврат M.Получить("x");  // Unknown → String OK (permissive)
+        Функция F(M: Соответствие<Строка, Число>)
+            M.Вставить(42, 42);
+        КонецФункции
+        """);
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public void Map_Get_Returns_Value_Type()
+    {
+        // P2-7: M.Получить(k) → V (значение Соответствие<K, V>).
+        var diags = Analyze("""
+        Функция F(M: Соответствие<Строка, Число>): Число
+            Возврат M.Получить("x");
         КонецФункции
         """);
         Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void Map_Get_Returns_Value_Type_Mismatch_Is_Error()
+    {
+        // P2-7: Число не присваивается в Строку (раньше было permissive Unknown).
+        var diags = Analyze("""
+        Функция F(M: Соответствие<Строка, Число>): Строка
+            Возврат M.Получить("x");
+        КонецФункции
+        """);
+        Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error);
     }
 
     // ───────────── Generics ─────────────

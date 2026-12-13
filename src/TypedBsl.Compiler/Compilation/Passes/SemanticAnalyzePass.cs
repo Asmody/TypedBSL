@@ -19,8 +19,13 @@ namespace TypedBsl.Compiler.Compilation.Passes;
 public sealed class SemanticAnalyzePass : IAstPass
 {
     private readonly ProjectContext? _project;
+    private readonly bool _lint;
 
-    public SemanticAnalyzePass(ProjectContext? project = null) => _project = project;
+    public SemanticAnalyzePass(ProjectContext? project = null, bool lint = false)
+    {
+        _project = project;
+        _lint = lint;
+    }
 
     public string Name => "Semantic Analyze";
 
@@ -29,7 +34,8 @@ public sealed class SemanticAnalyzePass : IAstPass
         var analyzer = new SemanticAnalyzer(
             strict: context.IsStrict,
             projectContext: _project ?? context.Project,
-            currentDispatcherModuleName: context.DispatcherModuleName);
+            currentDispatcherModuleName: context.DispatcherModuleName,
+            lint: _lint);
         var diagnostics = analyzer.Analyze(module);
 
         if (analyzer.RecordMethodCalls.Count > 0)

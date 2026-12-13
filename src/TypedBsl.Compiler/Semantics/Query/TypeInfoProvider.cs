@@ -129,6 +129,8 @@ public sealed class TypeInfoProvider
             // PlatformType: стандартный метод платформенного объекта.
             if (objType is PlatformType platform)
             {
+                if (platform.GetMethodInfo(m.Member) is { } mi)
+                    return mi.Signature;
                 var method = platform.GetMethod(m.Member);
                 if (method is not null)
                 {
@@ -313,6 +315,14 @@ public sealed class TypeInfoProvider
 
             if (objType is PlatformType platform)
             {
+                if (platform.GetMethodInfo(m.Member) is { } mi)
+                {
+                    var ps = mi.Params
+                        .Select(p => new SignatureParameterInfo(
+                            p.Name, p.TypeName, p.IsOptional, p.Default))
+                        .ToList();
+                    return new SignatureHelpData(mi.Signature, ps, ClampActive(activeParam, ps.Count));
+                }
                 var method = platform.GetMethod(m.Member);
                 if (method is not null)
                 {

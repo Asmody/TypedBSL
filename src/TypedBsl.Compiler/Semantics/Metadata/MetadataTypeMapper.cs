@@ -69,6 +69,7 @@ public static class MetadataTypeMapper
                 var r when r.StartsWith("EnumRef.") => new NamedType($"ПеречислениеСсылка.{r["EnumRef.".Length..]}"),
                 var r when r.StartsWith("ChartOfAccountsRef.") => new NamedType($"ПланСчетовСсылка.{r["ChartOfAccountsRef.".Length..]}"),
                 var r when r.StartsWith("ChartOfCharacteristicTypesRef.") => new NamedType($"ПланВидовХарактеристикСсылка.{r["ChartOfCharacteristicTypesRef.".Length..]}"),
+                var r when r.StartsWith("ChartOfCharacteristicTypesObject.") => new NamedType($"ПланВидовХарактеристикОбъект.{r["ChartOfCharacteristicTypesObject.".Length..]}"),
                 _ => Type.Unknown,
             };
         }

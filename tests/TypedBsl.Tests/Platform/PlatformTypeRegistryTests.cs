@@ -25,11 +25,12 @@ public class PlatformTypeRegistryTests
 
         var add = array.Methods["Добавить"];
         Assert.Single(add.Type.Parameters);
-        Assert.IsType<UnknownType>(add.Type.Parameters[0]);   // "Любое" → Unknown
+        Assert.IsType<TypeVarType>(add.Type.Parameters[0]);   // P2-7: "$Element" → TypeVar
+        Assert.Equal("$Element", ((TypeVarType)add.Type.Parameters[0]).Name);
         Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.Undefined, add.ReturnType);
         Assert.Single(add.Params);
         Assert.Equal("Значение", add.Params[0].Name);
-        Assert.Equal("Добавить(Значение: Любое = Неопределено): Неопределено", add.Signature);
+        Assert.Equal("Добавить(Значение: $Element = Неопределено): Неопределено", add.Signature);
     }
 
     [Fact]
@@ -76,7 +77,8 @@ public class PlatformTypeRegistryTests
         var add = array.Methods["Добавить"];
         Assert.Single(add.Params);
         Assert.Equal("Значение", add.Params[0].Name);
-        Assert.IsType<UnknownType>(add.Params[0].Type);
+        Assert.IsType<TypeVarType>(add.Params[0].Type);   // P2-7: "$Element"
+        Assert.Equal("$Element", ((TypeVarType)add.Params[0].Type).Name);
         Assert.True(add.Params[0].IsOptional);
         Assert.False(add.Params[0].IsVariadic);
     }
@@ -89,7 +91,7 @@ public class PlatformTypeRegistryTests
         Assert.Equal(2, insert.Params.Count);
         Assert.Equal("Индекс", insert.Params[0].Name);
         Assert.Equal("Значение", insert.Params[1].Name);
-        Assert.Equal("Вставить(Индекс: Число, Значение: Любое = Неопределено): Неопределено", insert.Signature);
+        Assert.Equal("Вставить(Индекс: Число, Значение: $Element = Неопределено): Неопределено", insert.Signature);
     }
 
     [Fact]
