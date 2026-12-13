@@ -1,7 +1,8 @@
-using TypedBsl.Compiler.Ast;
+﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Passes;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Lowering;
 
@@ -412,7 +413,7 @@ internal sealed class InlineStructDesugarer
 
     private string GetOrCreateStructSetHelper(SourceSpan span)
     {
-        var helperName = $"__typedbsl_struct_set{_currentContext.Suffix()}";
+        var helperName = $"{GeneratedNames.StructSet}{_currentContext.Suffix()}";
         if (_structSetContexts.Add(_currentContext))
             _newHelpers.Add(BuildStructSetHelper(helperName, span, _currentContext));
         return helperName;

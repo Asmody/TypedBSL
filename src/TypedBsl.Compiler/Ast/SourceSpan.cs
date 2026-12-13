@@ -1,3 +1,4 @@
+﻿using TypedBsl.Compiler.Semantics.Analysis;
 namespace TypedBsl.Compiler.Ast;
 
 public readonly record struct SourceSpan(int Line, int Column, int EndLine, int EndColumn)

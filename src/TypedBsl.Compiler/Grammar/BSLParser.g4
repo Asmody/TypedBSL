@@ -192,7 +192,7 @@ structField      : (IDENTIFIER | STRING) COLON expression
 
 // record
 recordDeclaration : RECORD_KEYWORD IDENTIFIER LPAREN paramList? RPAREN EXPORT_KEYWORD?
-                    (LBRACE function* RBRACE)?
+                    (function* ENDRECORD_KEYWORD)?
                     SEMICOLON?;
 
 // vars

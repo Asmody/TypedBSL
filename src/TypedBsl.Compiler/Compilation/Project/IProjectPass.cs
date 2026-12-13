@@ -1,4 +1,5 @@
 ﻿using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Project;
 

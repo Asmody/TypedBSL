@@ -1,6 +1,8 @@
 ﻿using TypedBsl.Compiler.Semantics;
 using TypedBsl.Compiler.Semantics.Platform;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class PlatformTypeFactoryTests
 {
@@ -84,7 +86,7 @@ public class PlatformTypeFactoryTests
         Assert.NotNull(rt.GetField("Код"));
         Assert.NotNull(rt.GetField("Родитель"));
         Assert.NotNull(rt.GetField("ЭтоГруппа"));
-        Assert.Equal(TypedBsl.Compiler.Semantics.Type.String, rt.GetField("Наименование")!.Type);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.String, rt.GetField("Наименование")!.Type);
         Assert.True(rt.HasUnknownFields);
     }
 
@@ -122,7 +124,7 @@ public class PlatformTypeFactoryTests
     {
         var t = PlatformTypeFactory.ElementTypeOfManager("СправочникМенеджер.Номенклатура");
         Assert.NotNull(t);
-        var rt = Assert.IsType<RecordType>(t);
+        var rt = Assert.IsType<PlatformType>(t);
         Assert.Equal("СправочникСсылка.Номенклатура", rt.Name);
     }
 
@@ -131,7 +133,7 @@ public class PlatformTypeFactoryTests
     {
         var t = PlatformTypeFactory.ElementTypeOfManager("ДокументМенеджер.Заказ");
         Assert.NotNull(t);
-        var rt = Assert.IsType<RecordType>(t);
+        var rt = Assert.IsType<PlatformType>(t);
         Assert.Equal("ДокументСсылка.Заказ", rt.Name);
     }
 

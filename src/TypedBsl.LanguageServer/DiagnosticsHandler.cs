@@ -7,6 +7,8 @@ using TypedBsl.Compiler.Semantics.Query;
 using BslDiagnostic = TypedBsl.Compiler.Semantics.Diagnostic;
 using BslSeverity = TypedBsl.Compiler.Semantics.DiagnosticSeverity;
 using BslSpan = TypedBsl.Compiler.Ast.SourceSpan;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer;
 

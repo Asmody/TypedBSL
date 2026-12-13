@@ -1,3 +1,4 @@
+﻿using TypedBsl.Compiler.Semantics.Analysis;
 namespace TypedBsl.Compiler.Codegen;
 
 public enum IntrinsicKind {

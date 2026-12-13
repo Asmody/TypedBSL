@@ -1,6 +1,7 @@
 ﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Semantics;
-using BslType = TypedBsl.Compiler.Semantics.Type;
+using BslType = TypedBsl.Compiler.Semantics.Types.Type;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Project;
 
@@ -192,6 +193,7 @@ public sealed class ProjectSymbolTable
                 var qualified = $"{m.Name}.{r.Name}";
 
                 var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+                var methodParamNames = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
                 if (r.Methods is not null)
                 {
                     foreach (var md in r.Methods)
@@ -203,11 +205,12 @@ public sealed class ProjectSymbolTable
                             ? BslType.Undefined
                             : Resolve(md.ReturnType, m.Name, m.Usings, null);
                         methods[md.Name] = new FunctionType(paramTypes, returnType);
+                        methodParamNames[md.Name] = md.Params.Select(p => p.Name).ToArray();
                     }
                 }
 
                 var existing = recordsByQualified[qualified];
-                recordsByQualified[qualified] = existing with { Methods = methods };
+                recordsByQualified[qualified] = existing with { Methods = methods, MethodParamNames = methodParamNames };
             }
         }
 
@@ -231,6 +234,7 @@ public sealed class ProjectSymbolTable
                     var qualified = $"{m.Name}.{r.Name}";
                     var existing = recordsByQualified[qualified];
                     var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+                    var methodParamNames = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
                     if (r.Methods is not null)
                     {
                         foreach (var md in r.Methods)
@@ -243,9 +247,10 @@ public sealed class ProjectSymbolTable
                                 ? BslType.Undefined
                                 : Resolve(md.ReturnType, m.Name, m.Usings, null);
                             methods[md.Name] = new FunctionType(paramTypes, returnType);
+                            methodParamNames[md.Name] = md.Params.Select(p => p.Name).ToArray();
                         }
                     }
-                    recordsByQualified[qualified] = existing with { Methods = methods };
+                    recordsByQualified[qualified] = existing with { Methods = methods, MethodParamNames = methodParamNames };
                 }
             }
         }

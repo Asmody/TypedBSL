@@ -4,6 +4,8 @@ using OmniSharp.Extensions.LanguageServer.Protocol.Models;
 using OmniSharp.Extensions.LanguageServer.Protocol.Server.Capabilities;
 using OmniSharp.Extensions.LanguageServer.Server;
 using TypedBsl.LanguageServer;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 var server = await LanguageServer.From(options =>
 {

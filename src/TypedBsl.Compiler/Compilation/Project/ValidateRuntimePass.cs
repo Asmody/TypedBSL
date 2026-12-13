@@ -1,5 +1,6 @@
 ﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Project;
 
@@ -22,8 +23,8 @@ public sealed class ValidateRuntimePass : IProjectPass
 
     private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        RuntimeModuleGenerator.ServerRuntimeName,
-        RuntimeModuleGenerator.ClientRuntimeName,
+        GeneratedNames.ServerRuntimeModuleName,
+        GeneratedNames.ClientRuntimeModuleName,
     };
 
     public ProjectPassResult Run(ProjectContext context)

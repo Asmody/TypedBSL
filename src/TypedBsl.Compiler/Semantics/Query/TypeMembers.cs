@@ -1,4 +1,5 @@
 ﻿using TypedBsl.Compiler.Semantics.Platform;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Semantics.Query;
 
@@ -29,6 +30,7 @@ public static class TypeMembers
     public static IEnumerable<MemberInfo> MembersOf(Type type) => type switch
     {
         RecordType rt => RecordMembers(rt),
+        PlatformType pt => PlatformTypeMembers(pt),
         TableType tt => TableMembers(tt),
         StructType st => st.Fields.Select(kv =>
             new MemberInfo(kv.Key, kv.Value, MemberKind.Field)),
@@ -36,7 +38,7 @@ public static class TypeMembers
         MapType => PlatformMembersOf("Соответствие"),
         NamedType nt when PlatformTypeFactory.IsPlatformRefType(nt.QualifiedName) =>
             PlatformTypeFactory.ResolvePlatformType(nt.QualifiedName) is { } prt
-                ? RecordMembers(prt)
+                ? PlatformTypeMembers(prt)
                 : PlatformMembersOf(nt.QualifiedName),
         NamedType nt => PlatformMembersOf(nt.QualifiedName),
         TypeVarType tv when tv.Bound is not null => MembersOf(tv.Bound),
@@ -69,16 +71,29 @@ public static class TypeMembers
         if (rt.Methods is not null)
             foreach (var (name, type) in rt.Methods)
                 yield return new MemberInfo(name, type, MemberKind.Method,
-                    Signature: BuildRecordMethodSignature(name, type));
+                    Signature: BuildRecordMethodSignature(name, type, rt.GetMethodParamNames(name)));
     }
 
-    private static string BuildRecordMethodSignature(string name, FunctionType ft)
+    private static IEnumerable<MemberInfo> PlatformTypeMembers(PlatformType pt)
+    {
+        foreach (var f in pt.Fields)
+            yield return new MemberInfo(f.Name, f.Type, MemberKind.Field);
+        foreach (var (name, type) in pt.Methods)
+            yield return new MemberInfo(name, type, MemberKind.Method,
+                Signature: BuildRecordMethodSignature(name, type));
+    }
+
+    private static string BuildRecordMethodSignature(
+        string name, FunctionType ft, IReadOnlyList<string>? paramNames = null)
     {
         var parts = ft.Parameters
-            .Select((p, i) => $"a{i}: {p}")
+            .Select((p, i) => $"{ParamName(paramNames, i)}: {p}")
             .ToList();
         return $"{name}({string.Join(", ", parts)}): {ft.Return}";
     }
+
+    private static string ParamName(IReadOnlyList<string>? names, int i)
+        => names is not null && i < names.Count ? names[i] : $"a{i}";
 
     private static IEnumerable<MemberInfo> PlatformMembersOf(string typeName)
     {

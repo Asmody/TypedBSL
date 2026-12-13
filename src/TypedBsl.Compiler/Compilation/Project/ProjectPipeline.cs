@@ -3,6 +3,7 @@ using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation.Passes;
 using TypedBsl.Compiler.Lowering;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Project;
 
@@ -127,8 +128,8 @@ public sealed class ProjectPipeline
 
     private static string? DispatcherFor(ModuleKind kind) => kind switch
     {
-        ModuleKind.ServerCommon => RuntimeModuleGenerator.ServerRuntimeName,
-        ModuleKind.ClientCommon => RuntimeModuleGenerator.ClientRuntimeName,
+        ModuleKind.ServerCommon => GeneratedNames.ServerRuntimeModuleName,
+        ModuleKind.ClientCommon => GeneratedNames.ClientRuntimeModuleName,
         _ => null,
     };
 

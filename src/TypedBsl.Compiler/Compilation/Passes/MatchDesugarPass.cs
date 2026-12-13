@@ -1,7 +1,8 @@
 ﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Compilation.Project;
 using TypedBsl.Compiler.Semantics;
-using BslType = TypedBsl.Compiler.Semantics.Type;
+using BslType = TypedBsl.Compiler.Semantics.Types.Type;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Passes;
 

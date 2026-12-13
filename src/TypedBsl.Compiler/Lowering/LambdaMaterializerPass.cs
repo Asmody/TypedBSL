@@ -3,6 +3,7 @@ using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Passes;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Lowering;
 
@@ -322,16 +323,16 @@ internal sealed class LambdaMaterializer
 
         var originalCaptures = FreeVarCollector.Collect(lam, _globalNames);
         var syntheticCaptures = Enumerable.Range(0, originalCaptures.Count)
-            .Select(i => $"__cap_{i}").ToList();
+            .Select(i => $"{GeneratedNames.CaptureParamPrefix}{i}").ToList();
         var syntheticParams = Enumerable.Range(0, lam.Params.Count)
-            .Select(i => $"__a_{i}").ToList();
+            .Select(i => $"{GeneratedNames.ArgParamPrefix}{i}").ToList();
 
         var bodyName = _runtimeMode
-            ? $"__typedbsl_lambda_{_modulePrefix}{id}"
-            : $"__typedbsl_lambda_{id}";
+            ? $"{GeneratedNames.LambdaPrefix}{_modulePrefix}{id}"
+            : $"{GeneratedNames.LambdaPrefix}{id}";
         var makeName = _runtimeMode
-            ? $"__typedbsl_make_lambda_{_modulePrefix}{id}"
-            : $"__typedbsl_make_lambda_{id}";
+            ? $"{GeneratedNames.MakeLambdaPrefix}{_modulePrefix}{id}"
+            : $"{GeneratedNames.MakeLambdaPrefix}{id}";
         var ownerContext = _currentContext;
         var isExport = _runtimeMode;
 
@@ -544,7 +545,7 @@ internal sealed class LambdaMaterializer
     private FuncDeclAst GenerateDispatcher(MethodContext ctx)
     {
         var span = _module.Span;
-        var lambdaVar = new IdentifierExprAst(span, "__lambda");
+        var lambdaVar = new IdentifierExprAst(span, GeneratedNames.LambdaVariable);
         var stmts = new List<StmtAst>();
 
         foreach (var m in _materialized.Where(x => x.Context == ctx))
@@ -602,10 +603,10 @@ internal sealed class LambdaMaterializer
 
         var dispatcherParams = new List<ParamAst>
         {
-            new(span, "__lambda", null, null, ByVal: false),
+            new(span, GeneratedNames.LambdaVariable, null, null, ByVal: false),
         };
         for (int i = 0; i < DispatcherArgSlots; i++)
-            dispatcherParams.Add(new ParamAst(span, $"__a_{i}", null,
+            dispatcherParams.Add(new ParamAst(span, $"{GeneratedNames.ArgParamPrefix}{i}", null,
                 new LiteralExprAst(span, null, LiteralKind.Undefined), ByVal: false));
 
         return new FuncDeclAst(
@@ -762,7 +763,7 @@ internal static class RuntimeIntrinsicDetector
 
         // Прямой вызов __typedbsl_invoke (из RecordMethodCallDesugar для field-function)
         // требует диспетчер так же, как runtime-интринсик.
-        if (id.Name.Equals("__typedbsl_invoke", StringComparison.OrdinalIgnoreCase))
+        if (id.Name.Equals(GeneratedNames.Invoke, StringComparison.OrdinalIgnoreCase))
             return true;
 
         if (!IntrinsicRegistry.TryGet(id.Name, out var kind)) return false;

@@ -2,6 +2,7 @@
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Passes;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Lowering;
 
@@ -327,7 +328,7 @@ internal sealed class InlineArrayDesugarer
     {
         var key = (length, _currentContext);
         if (_helpersByKey.TryGetValue(key, out var existing)) return existing;
-        var helperName = $"__typedbsl_array_{length}{_currentContext.Suffix()}";
+        var helperName = $"{GeneratedNames.ArrayPrefix}{length}{_currentContext.Suffix()}";
         _helpersByKey[key] = helperName;
         _newHelpers.Add(BuildArrayHelper(helperName, length, span, _currentContext));
         return helperName;
@@ -335,7 +336,7 @@ internal sealed class InlineArrayDesugarer
 
     private string GetOrCreateAppendHelper(SourceSpan span)
     {
-        var helperName = $"__typedbsl_append{_currentContext.Suffix()}";
+        var helperName = $"{GeneratedNames.Append}{_currentContext.Suffix()}";
         if (_appendHelperContexts.Add(_currentContext))
             _newHelpers.Add(BuildAppendHelper(helperName, span, _currentContext));
         return helperName;

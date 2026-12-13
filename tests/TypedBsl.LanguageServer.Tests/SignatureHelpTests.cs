@@ -1,5 +1,7 @@
 ﻿using OmniSharp.Extensions.LanguageServer.Protocol.Models;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer.Tests;
 
@@ -90,11 +92,11 @@ public class SignatureHelpTests
     {
         var h = new LspTestHarness();
         h.Open("""
-        Record Point(X: Число, Y: Число) Экспорт {
+        Record Point(X: Число, Y: Число) Экспорт
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция F(P: Point): Число
             Возврат P.Sum()
@@ -105,5 +107,31 @@ public class SignatureHelpTests
         var sig = await h.SignatureHelpAtAsync(7, 17);
         Assert.NotNull(sig);
         Assert.Contains("Sum", sig!.Signatures!.First().Label);
+    }
+
+    [Fact]
+    public async Task Signature_On_User_Record_Method_Shows_Param_Names()
+    {
+        var h = new LspTestHarness();
+        h.Open("""
+        Record Point(X: Число, Y: Число) Экспорт
+            Функция Сместить(DX: Число, DY: Число): Число
+                Возврат this.X + DX + DY;
+            КонецФункции
+        КонецРекорда
+
+        Функция F(P: Point): Число
+            Возврат P.Сместить()
+        КонецФункции
+        """);
+        var sig = await h.SignatureHelpAtAsync(7, 17);
+        Assert.NotNull(sig);
+        var signature = sig!.Signatures?.First();
+        Assert.NotNull(signature);
+        Assert.Contains("Сместить", signature!.Label);
+        // Реальные имена параметров, а не a0/a1.
+        Assert.Contains("DX", signature.Label);
+        Assert.Contains("DY", signature.Label);
+        Assert.DoesNotContain("a0", signature.Label);
     }
 }

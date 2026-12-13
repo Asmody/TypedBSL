@@ -2,6 +2,8 @@
 using TypedBsl.Compiler.Semantics;
 using TypedBsl.Compiler.Semantics.Metadata;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class Semantic_MetadataLoaderTests
 {
@@ -48,11 +50,11 @@ public class Semantic_MetadataLoaderTests
     {
         var index = new MetadataIndex();
         index.Add(new MetadataEntity("Catalog", "Номенклатура",
-            new[] { new MetadataAttribute("Артикул", TypedBsl.Compiler.Semantics.Type.String) },
+            new[] { new MetadataAttribute("Артикул", TypedBsl.Compiler.Semantics.Types.Type.String) },
             Array.Empty<string>()));
 
-        var wildcard = new RecordType("СправочникСсылка.Номенклатура",
-            new[] { new RecordField("Наименование", TypedBsl.Compiler.Semantics.Type.String) },
+        var wildcard = new PlatformType("СправочникСсылка.Номенклатура",
+            new[] { new RecordField("Наименование", TypedBsl.Compiler.Semantics.Types.Type.String) },
             new Dictionary<string, FunctionType>(),
             HasUnknownFields: true);
 
@@ -71,7 +73,7 @@ public class Semantic_MetadataLoaderTests
             Array.Empty<MetadataAttribute>(),
             new[] { "Активен", "Закрыт" }));
 
-        var wildcard = new RecordType("ПеречислениеМенеджер.Статусы",
+        var wildcard = new PlatformType("ПеречислениеМенеджер.Статусы",
             Array.Empty<RecordField>(),
             new Dictionary<string, FunctionType>(),
             HasUnknownFields: true);

@@ -32,6 +32,8 @@ artifacts/
 Thumbs.db
 
 src/**/Grammar/*.cs
+src/**/Grammar/.antlr/
+src/**/Grammar/antlr4.Core/
 generated/
 publish/
 out/

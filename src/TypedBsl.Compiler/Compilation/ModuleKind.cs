@@ -1,4 +1,5 @@
 ﻿using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation;
 
@@ -31,6 +32,27 @@ public enum ModuleKind
 
 public static class ModuleKindExtensions
 {
+    /// <summary>Принимаемые значения kind (CLI / manifest / control comment).</summary>
+    public const string ValidKindNames = "server|client|server-common|client-common|form";
+
+    /// <summary>
+    /// Парсит значение kind из CLI-флага, манифеста или control comment.
+    /// Единственная точка разбора — раньше логика была продублирована в
+    /// <c>ArgumentParser</c>, <c>LoadProjectPass</c> и <c>ControlCommentParser</c>.
+    /// </summary>
+    public static bool TryParse(string value, out ModuleKind kind)
+    {
+        kind = value.ToLowerInvariant() switch
+        {
+            "server" or "form" => ModuleKind.Server,
+            "client" => ModuleKind.Client,
+            "server-common" => ModuleKind.ServerCommon,
+            "client-common" => ModuleKind.ClientCommon,
+            _ => (ModuleKind)(-1),
+        };
+        return kind is not (ModuleKind)(-1);
+    }
+
     public static MethodContext DefaultContext(this ModuleKind kind) => kind switch
     {
         ModuleKind.Client or ModuleKind.ClientCommon => MethodContext.Client,

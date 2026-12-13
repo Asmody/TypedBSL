@@ -1,6 +1,7 @@
 ﻿using System.Text;
 using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Codegen;
 
@@ -63,10 +64,10 @@ public sealed class BslCodeGenerator
         //     разделителем. Иначе `invoke` и `array_10` идут вперемешку
         //     с `Процедура Тест` и читать невозможно.
         var userFuncs = module.Declarations
-            .Where(f => !f.Name.StartsWith("__typedbsl_", StringComparison.Ordinal))
+            .Where(f => !f.Name.StartsWith(GeneratedNames.Prefix, StringComparison.Ordinal))
             .ToList();
         var helperFuncs = module.Declarations
-            .Where(f => f.Name.StartsWith("__typedbsl_", StringComparison.Ordinal))
+            .Where(f => f.Name.StartsWith(GeneratedNames.Prefix, StringComparison.Ordinal))
             .ToList();
 
         var body = new StringBuilder();
@@ -403,7 +404,7 @@ public sealed class BslCodeGenerator
             return EmitRuntimeIntrinsicCall(kind, c, outerRenames);
 
         // Inline-путь — expression-лямбда:
-        var helperName = $"__typedbsl_{kind.ToString().ToLowerInvariant()}_{_helperCounter++}";
+        var helperName = GeneratedNames.HoFHelperName(kind.ToString().ToLowerInvariant(), _helperCounter++);
         var arrArg = EmitExpr(c.Arguments[0]!, outerRenames);
 
         string? initialArg = null;
@@ -454,7 +455,7 @@ public sealed class BslCodeGenerator
         var captureArgs = new List<string>(freeVars.Count);
         for (int i = 0; i < freeVars.Count; i++)
         {
-            var capName = $"__cap_{i}";
+            var capName = $"{GeneratedNames.CaptureParamPrefix}{i}";
             bodyRenames[freeVars[i]] = capName;
             helperCaptureParams.Add(capName);
             captureArgs.Add(outerRenames?.GetValueOrDefault(freeVars[i]) ?? freeVars[i]);
@@ -547,7 +548,7 @@ public sealed class BslCodeGenerator
             initialArg = EmitExpr(initExpr, outerRenames);
         }
 
-        var rtHelperName = $"__typedbsl_{kind.ToString().ToLowerInvariant()}_rt_{_rtHelperCounter++}";
+        var rtHelperName = GeneratedNames.RuntimeHoFHelperName(kind.ToString().ToLowerInvariant(), _rtHelperCounter++);
         EmitRuntimeHelper(kind, rtHelperName);
 
         return kind == IntrinsicKind.Reduce
@@ -841,7 +842,7 @@ public sealed class BslCodeGenerator
             if (_recordNames.Contains(typeName))
             {
                 var argList = string.Join(", ", n.Arguments.Select(a => a is null ? "" : EmitExpr(a, r)));
-                return $"__typedbsl_record_{typeName}{_currentContext.Suffix()}({argList})";
+                return $"{GeneratedNames.RecordHelperName(typeName, _currentContext.Suffix())}({argList})";
             }
 
             // Cross-module record: "A.Point" → A.__typedbsl_record_Point(...)
@@ -851,7 +852,7 @@ public sealed class BslCodeGenerator
                 var moduleName = typeName[..dot];
                 var shortName = typeName[(dot + 1)..];
                 var argList = string.Join(", ", n.Arguments.Select(a => a is null ? "" : EmitExpr(a, r)));
-                return $"{moduleName}.__typedbsl_record_{shortName}({argList})";
+                return $"{moduleName}.{GeneratedNames.RecordPrefix}{shortName}({argList})";
             }
 
             var argList2 = string.Join(", ", n.Arguments.Select(a => a is null ? "" : EmitExpr(a, r)));
@@ -875,11 +876,11 @@ public sealed class BslCodeGenerator
         var directive = _emitDirectives ? ctx.Directive() : null;
         if (directive is not null) sb.AppendLine(directive);
 
-        var helperName = $"__typedbsl_record_{record.Name}{ctx.Suffix()}";
+        var helperName = GeneratedNames.RecordHelperName(record.Name, ctx.Suffix());
         var exportSuffix = record.IsExport ? " Экспорт" : "";
         var fields = record.Fields.Select(f => f.Name).ToList();
 
-        var allKeys = new List<string> { "__typedbsl_type" };
+        var allKeys = new List<string> { GeneratedNames.TypeMarker };
         allKeys.AddRange(fields);
         var keyList = "\"" + string.Join(", ", allKeys) + "\"";
 
@@ -927,7 +928,7 @@ public sealed class BslCodeGenerator
 
     private string GetOrCreateEtoTipZnchHelper(SourceSpan span)
     {
-        var key = $"__typedbsl_eto_tip_znch{_currentContext.Suffix()}";
+        var key = $"{GeneratedNames.EtoTipZnch}{_currentContext.Suffix()}";
         if (_generatedHelpers.Contains(key)) return key;
         _generatedHelpers.Add(key);
 
@@ -939,10 +940,10 @@ public sealed class BslCodeGenerator
         h.AppendLine("    Если ТипЗнч(__obj) <> Тип(\"Структура\") Тогда");
         h.AppendLine("        Возврат Ложь;");
         h.AppendLine("    КонецЕсли;");
-        h.AppendLine("    Если НЕ __obj.Свойство(\"__typedbsl_type\") Тогда");
+        h.AppendLine($"    Если НЕ __obj.Свойство(\"{GeneratedNames.TypeMarker}\") Тогда");
         h.AppendLine("        Возврат Ложь;");
         h.AppendLine("    КонецЕсли;");
-        h.AppendLine("    Возврат __obj.__typedbsl_type = __tipName;");
+        h.AppendLine($"    Возврат __obj.{GeneratedNames.TypeMarker} = __tipName;");
         h.AppendLine("КонецФункции");
         _helpers.Add(h.ToString());
         return key;
@@ -950,7 +951,7 @@ public sealed class BslCodeGenerator
 
     private string GetOrCreateImyaTipaHelper(SourceSpan span)
     {
-        var key = $"__typedbsl_imya_tipa{_currentContext.Suffix()}";
+        var key = $"{GeneratedNames.ImyaTipa}{_currentContext.Suffix()}";
         if (_generatedHelpers.Contains(key)) return key;
         _generatedHelpers.Add(key);
 
@@ -962,10 +963,10 @@ public sealed class BslCodeGenerator
         h.AppendLine("    Если ТипЗнч(__obj) <> Тип(\"Структура\") Тогда");
         h.AppendLine("        Возврат \"\";");
         h.AppendLine("    КонецЕсли;");
-        h.AppendLine("    Если НЕ __obj.Свойство(\"__typedbsl_type\") Тогда");
+        h.AppendLine($"    Если НЕ __obj.Свойство(\"{GeneratedNames.TypeMarker}\") Тогда");
         h.AppendLine("        Возврат \"\";");
         h.AppendLine("    КонецЕсли;");
-        h.AppendLine("    Возврат __obj.__typedbsl_type;");
+        h.AppendLine($"    Возврат __obj.{GeneratedNames.TypeMarker};");
         h.AppendLine("КонецФункции");
         _helpers.Add(h.ToString());
         return key;

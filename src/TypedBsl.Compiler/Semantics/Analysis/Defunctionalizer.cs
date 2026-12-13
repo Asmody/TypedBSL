@@ -1,9 +1,9 @@
-using System.Text;
+﻿using System.Text;
 using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Lowering;
 
-namespace TypedBsl.Compiler.Semantics;
+namespace TypedBsl.Compiler.Semantics.Analysis;
 
 /// <summary>
 /// Устраняет Inline-лямбды из AST мономорфизацией. Каждая функция с
@@ -543,7 +543,7 @@ public sealed class Defunctionalizer
 
         if (_specs.TryGetValue(key, out var existing)) return existing;
 
-        var specName = $"__typedbsl_spec_{Sanitize(hof.Name)}_{_specCounter++}";
+        var specName = $"{GeneratedNames.SpecPrefix}{Sanitize(hof.Name)}_{_specCounter++}";
         _specs[key] = specName;
         BuildSpecialization(hof, lambdaArgs, specName);
         return specName;
@@ -565,7 +565,7 @@ public sealed class Defunctionalizer
                 var captureNames = new List<string>(freeVars.Count);
                 for (int i = 0; i < freeVars.Count; i++)
                 {
-                    var capName = $"__cap_{lambdaIdx}_{i}";
+                    var capName = $"{GeneratedNames.CaptureParamPrefix}{lambdaIdx}_{i}";
                     captureNames.Add(capName);
                     captureParams.Add(new ParamAst(lam.Span, capName, null, null, ByVal: false));
                 }

@@ -1,0 +1,845 @@
+﻿using System.Text;
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Codegen;
+using TypedBsl.Compiler.Compilation.Project;
+using TypedBsl.Compiler.Semantics.Platform;
+using TypedBsl.Compiler.Semantics.Query;
+using static TypedBsl.Compiler.Semantics.Types.TypeCompat;
+
+namespace TypedBsl.Compiler.Semantics.Analysis;
+
+public sealed partial class SemanticAnalyzer
+{
+    private Type CheckResolvedType(TypeRef? tref, Type resolved)
+    {
+        if (resolved is NamedType nt
+            && !PlatformTypeRegistry.TryGet(nt.QualifiedName, out _)
+            && !KnownOpaqueTypes.Contains(nt.QualifiedName))
+        {
+            var span = tref?.Span ?? SourceSpan.None;
+            var msg = $"Unknown type '{nt.QualifiedName}'";
+            // Дедуп: params резолвятся дважды (CollectModuleDeclarations + CheckFunction).
+            if (!_diagnostics.Any(d => d.Span == span && d.Message == msg))
+                Error(span, msg);
+            return Type.Unknown;
+        }
+        return resolved;
+    }
+
+    // ───────────── Narrowing (flow analysis) ─────────────
+
+    /// <summary>
+    /// Распознаёт guard <c>ЭтоТипЗнч(X, T)</c> или <c>НЕ ЭтоТипЗнч(X, T)</c>.
+    /// Возвращает имя <c>X</c>, тип <c>T</c> (RecordType), флаг инверсии и
+    /// Kind исходной переменной. <c>null</c> — не guard либо X/T не резолвятся.
+    /// </summary>
+    private (string VarName, Type GuardType, bool Negated, SymbolKind Kind)? MatchTypeGuard(
+        ExprAst cond, Scope scope)
+    {
+        var negated = false;
+        var core = cond;
+        if (cond is UnaryExprAst { Op: UnaryOp.Not } u)
+        {
+            negated = true;
+            core = u.Operand;
+        }
+
+        // ЭтоТипЗнч(X, T)
+        if (core is CallExprAst { Target: IdentifierExprAst { Name: "ЭтоТипЗнч" } } call)
+        {
+            if (call.Arguments.Count < 2) return null;
+            if (call.Arguments[0] is not IdentifierExprAst varArg) return null;
+
+            var original = scope.Lookup(varArg.Name);
+            if (original is null) return null;
+
+            var typeArgExpr = call.Arguments[1];
+            if (typeArgExpr is null) return null;
+            var rt = ResolveTypeArg(typeArgExpr, scope);
+            if (rt is null) return null;
+
+            return (varArg.Name, rt, negated, original.Kind);
+        }
+
+        // X <> Неопределено  /  X = Неопределено  (или Null)
+        if (core is BinaryExprAst { Op: BinaryOp.Neq or BinaryOp.Eq } bin)
+        {
+            var varSide = bin.Left;
+            var constSide = bin.Right;
+            if (IsUndefinedOrNullLiteral(varSide) && !IsUndefinedOrNullLiteral(constSide))
+                (varSide, constSide) = (constSide, varSide);  // инверсия сторон
+            if (varSide is not IdentifierExprAst varId) return null;
+            if (!IsUndefinedOrNullLiteral(constSide)) return null;
+
+            var original = scope.Lookup(varId.Name);
+            if (original is null) return null;
+
+            var nullType = constSide is LiteralExprAst { Kind: LiteralKind.Null }
+                ? Type.Null
+                : Type.Undefined;
+
+            // Neq: "X не null" → Negated=true (complement), GuardType=nullType.
+            // Eq:  "X = null"  → Negated=false (Shadow nullType).
+            // НЕ снаружи инвертирует.
+            var finalNegated = negated ^ (bin.Op == BinaryOp.Neq);
+            return (varId.Name, nullType, finalNegated, original.Kind);
+        }
+
+        return null;
+    }
+
+    private static bool IsUndefinedOrNullLiteral(ExprAst expr)
+        => expr is LiteralExprAst { Kind: LiteralKind.Undefined or LiteralKind.Null };
+
+    /// <summary>
+    /// Резолвит второй аргумент <c>ЭтоТипЗнч</c>:
+    /// unqualified (Point) → ResolveRecordType;
+    /// qualified (A.Point через MemberAccessExprAst) → ProjectContext.Symbols.
+    /// </summary>
+    private RecordType? ResolveTypeArg(ExprAst arg, Scope scope)
+    {
+        if (arg is IdentifierExprAst id)
+            return ResolveRecordType(id.Name, scope, emitAmbiguityError: false);
+
+        if (arg is MemberAccessExprAst m)
+        {
+            var parts = new List<string>();
+            ExprAst current = m;
+            while (current is MemberAccessExprAst mm)
+            {
+                parts.Insert(0, mm.Member);
+                current = mm.Target;
+            }
+            if (current is not IdentifierExprAst root) return null;
+            parts.Insert(0, root.Name);
+
+            if (parts.Count < 2 || _projectContext?.Symbols is null) return null;
+            var mod = parts[0];
+            var recName = string.Join(".", parts.Skip(1));
+            return _projectContext.Symbols.ResolveQualified(mod, recName) as RecordType;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Двусторонняя совместимость — «тот же тип». Не использует <c>==</c>,
+    /// потому что <see cref="RecordType"/>/<see cref="StructType"/> содержат
+    /// ref-equality на словарях полей (см. `limitations.md`).
+    /// </summary>
+    private static bool SameType(Type a, Type b)
+        => TypeCompat.IsCompatible(a, b) && TypeCompat.IsCompatible(b, a);
+
+    /// <summary>
+    /// Комплемент: из <paramref name="original"/> удаляются альтернативы,
+    /// совместимые с <paramref name="guardType"/>. Возвращает <c>null</c>,
+    /// если <paramref name="original"/> не Union, либо если после удаления
+    /// ничего не осталось (противоречивый guard — не сужаем).
+    /// </summary>
+    private static Type? NarrowNegative(Type original, Type guardType)
+    {
+        if (original is not UnionType ut) return null;
+        var remaining = ut.Alternatives
+            .Where(a => !SameType(a, guardType))
+            .ToList();
+        if (remaining.Count == 0 || remaining.Count == ut.Alternatives.Count)
+            return null;
+        if (remaining.Count == 1) return remaining[0];
+        return new UnionType(remaining);
+    }
+
+    /// <summary>Текущий тип переменной: narrowed (из <paramref name="narrowings"/>)
+    /// либо оригинальный (из <paramref name="originalScope"/>).</summary>
+    private static Type? ResolveCurrentType(
+        Scope originalScope, IReadOnlyDictionary<string, Type> narrowings, string name)
+        => narrowings.TryGetValue(name, out var t) ? t : originalScope.Lookup(name)?.Type;
+
+    /// <summary>
+    /// Применяет накопленные narrowings (shadow'ы) к дочернему scope.
+    /// Для пустого <paramref name="narrowings"/> — no-op.
+    /// </summary>
+    private void ApplyNarrowings(
+        Scope originalScope, Scope child, IReadOnlyDictionary<string, Type> narrowings)
+    {
+        foreach (var (name, type) in narrowings)
+        {
+            var orig = originalScope.Lookup(name);
+            child.Shadow(name, type, orig?.Kind ?? SymbolKind.Variable);
+        }
+    }
+
+    /// <summary>
+    /// Применяет guard к scope тела ветки:
+    /// прямой guard → shadow(<c>guardType</c>), negated → shadow(complement).
+    /// </summary>
+    private void ApplyGuard(
+        Scope target,
+        (string VarName, Type GuardType, bool Negated, SymbolKind Kind)? guard,
+        IReadOnlyDictionary<string, Type> narrowings,
+        Scope originalScope)
+    {
+        if (guard is not { } g) return;
+        if (!g.Negated)
+        {
+            target.Shadow(g.VarName, g.GuardType, g.Kind);
+            return;
+        }
+        var current = ResolveCurrentType(originalScope, narrowings, g.VarName);
+        if (current is null) return;
+        var neg = NarrowNegative(current, g.GuardType);
+        if (neg is not null) target.Shadow(g.VarName, neg, g.Kind);
+    }
+
+    /// <summary>
+    /// Накапливает негатив от guard'а для последующих веток:
+    /// прямой guard → <c>X ∈ complement</c>, negated → <c>X = guardType</c>.
+    /// </summary>
+    private static void AccumulateNegative(
+        Dictionary<string, Type> narrowings,
+        (string VarName, Type GuardType, bool Negated, SymbolKind Kind)? guard,
+        Scope originalScope)
+    {
+        if (guard is not { } g) return;
+        if (g.Negated)
+        {
+            narrowings[g.VarName] = g.GuardType;
+            return;
+        }
+        var current = ResolveCurrentType(originalScope, narrowings, g.VarName);
+        if (current is null) return;
+        var neg = NarrowNegative(current, g.GuardType);
+        if (neg is not null) narrowings[g.VarName] = neg;
+    }
+
+    /// <summary>
+    /// Нормализация типа для lookup'а в <see cref="PlatformTypeRegistry"/>:
+    ///   ArrayType → "Массив"
+    ///   StructType → "Структура"
+    ///   NamedType(name) → name
+    ///   остальное (RecordType, TypeVarType, FunctionType, ...) → null
+    ///
+    /// RecordType намеренно не нормализуется: он обрабатывается раньше как
+    /// user-defined тип. TypeVarType уже раскрыт через ExpandBound в вызывающем коде.
+    /// </summary>
+    private static string? NormalizeForPlatformLookup(Type t) => t switch
+    {
+        ArrayType => "Массив",
+        MapType => "Соответствие",
+        StructType => "Структура",
+        NamedType nt => nt.QualifiedName,
+        _ => null,
+    };
+
+    /// <summary>
+    /// P2-12: обогащает wildcard-RecordType (СправочникСсылка.X и т.п.)
+    /// реквизитами из metadata. <c>null</c> metadata / не платформенный
+    /// RecordType → возвращает как есть.
+    /// </summary>
+    private Type EnrichWithMetadata(Type wildcard)
+    {
+        var metadata = _projectContext?.Metadata;
+        if (metadata is null) return wildcard;
+
+        if (wildcard is PlatformType pt)
+            return metadata.Enrich(pt.Name, pt) ?? wildcard;
+
+        if (wildcard is NamedType nt)
+        {
+            var stub = new PlatformType(
+                nt.QualifiedName,
+                Array.Empty<RecordField>(),
+                new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase));
+            return metadata.Enrich(nt.QualifiedName, stub) ?? wildcard;
+        }
+        return wildcard;
+    }
+
+    /// <summary>
+    /// Тип элемента итерации: для <c>Массив&lt;T&gt;</c> — <c>T</c>,
+    /// для <c>Соответствие&lt;K, V&gt;</c> — <c>StructType{Ключ: K, Значение: V}</c>.
+    /// Для типов без параметров (<c>NamedType("Массив")</c>, <c>NamedType("Соответствие")</c>)
+    /// и неподдерживаемых контейнеров — <c>Unknown</c> (без диагностики:
+    /// валидация «итерируемости» — отдельная задача).
+    /// </summary>
+    private static Type ElementTypeOf(Type collectionType) => collectionType switch
+    {
+        ArrayType at => at.Element,
+        MapType mt => mt.ElementType,
+        // P2-12b: табличная часть → тип строки.
+        TableType tt => tt.RowType,
+        // P2-11: Справочники.X iterable → СправочникСсылка.X.
+        PlatformType pt when PlatformTypeFactory.ElementTypeOfManager(pt.Name) is { } elem => elem,
+        _ => Type.Unknown,
+    };
+
+    private Type TypeOfUnary(UnaryExprAst u, Scope scope)
+    {
+        var operand = TypeOf(u.Operand, scope);
+
+        if (operand is TypeVarType && ExpandBound(operand) is null)
+        {
+            TypeErrorOrWarn(u.Span,
+                $"Унарная операция '{u.Op}' с обобщённым параметром без bound. " +
+                "Добавьте bound (например, '<T: Число>').");
+            return Type.Unknown;
+        }
+
+        return u.Op switch
+        {
+            UnaryOp.Not => Type.Boolean,
+            _ => operand is UnknownType ? Type.Unknown : Type.Number,
+        };
+    }
+
+    private Type TypeOfTernary(TernaryExprAst t, Scope scope, Type? expected)
+    {
+        TypeOf(t.Condition, scope);
+
+        // Narrowing: ?(ЭтоТипЗнч(X, A), X.Field, ...) — then видит X = A,
+        // else — комплемент. Тот же механизм, что в IfStmtAst, но без цепочки
+        // ИначеЕсли (ternary двухветочный).
+        var guard = MatchTypeGuard(t.Condition, scope);
+        var narrowings = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+
+        var thenScope = new NarrowScope(scope);
+        ApplyGuard(thenScope, guard, narrowings, scope);
+        var thenType = TypeOf(t.Then, thenScope, expected);
+
+        var elseNarrowings = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+        AccumulateNegative(elseNarrowings, guard, scope);
+        var elseScope = new NarrowScope(scope);
+        ApplyNarrowings(scope, elseScope, elseNarrowings);
+        var elseType = TypeOf(t.Else, elseScope, expected);
+
+        if (thenType is UnknownType) return elseType;
+        if (elseType is UnknownType) return thenType;
+        return IsCompatible(thenType, elseType) ? thenType : Type.Unknown;
+    }
+
+    // ───────────── Case (pattern matching) ─────────────
+
+    private Type TypeOfCase(CaseExprAst c, Scope scope, Type? expected)
+    {
+        var selectorType = TypeOf(c.Selector, scope);
+        var selectorVar = c.Selector is IdentifierExprAst id ? id.Name : null;
+
+        var coveredAlts = new HashSet<Type>();
+        var coveredLiterals = new HashSet<object>();
+        var coveredNonUnion = false;
+        var bodyTypes = new List<Type>(c.Branches.Count + (c.Else is null ? 0 : 1));
+
+        foreach (var branch in c.Branches)
+        {
+            var branchType = AnalyzeCaseBranch(
+                branch, selectorType, selectorVar, scope, expected,
+                coveredAlts, coveredLiterals, ref coveredNonUnion);
+            if (branchType is not null) bodyTypes.Add(branchType);
+        }
+
+        if (c.Else is not null)
+            bodyTypes.Add(AnalyzeCaseElse(c.Else, c.Selector, selectorType, selectorVar, scope, expected, coveredAlts));
+        else
+            CheckCaseExhaustive(c.Span, selectorType, coveredAlts, coveredNonUnion);
+
+        return InferCaseReturn(bodyTypes);
+    }
+
+    /// <summary>
+    /// Анализ одной ветки <c>Когда pattern => body</c>.
+    /// Возвращает тип body или <c>null</c>, если ветка отброшена (ошибка).
+    /// </summary>
+    private Type? AnalyzeCaseBranch(
+        CaseBranchAst branch, Type selectorType, string? selectorVar,
+        Scope scope, Type? expected,
+        HashSet<Type> coveredAlts, HashSet<object> coveredLiterals, ref bool coveredNonUnion)
+    {
+        var branchScope = new NarrowScope(scope);
+
+        if (branch.Pattern is TypeCasePatternAst tp)
+        {
+            var guardType = ResolveCasePattern(tp, scope);
+            if (guardType is null)
+            {
+                Error(tp.Span,
+                    $"Pattern '{tp.TypeName}' должен быть Record или primitive-типом " +
+                    "(Число, Строка, Булево, Дата, Неопределено, Null)");
+                return null;
+            }
+
+            if (!IsCasePatternCompatible(selectorType, guardType))
+            {
+                Error(tp.Span,
+                    $"Паттерн '{tp.TypeName}' несовместим с типом селектора '{selectorType}'");
+                return null;
+            }
+
+            if (!IsCaseBranchReachable(guardType, selectorType, coveredAlts, coveredNonUnion))
+            {
+                Error(tp.Span, $"Недостижимый паттерн '{tp.TypeName}': уже покрыт предыдущей веткой");
+                return null;
+            }
+
+            if (selectorVar is not null)
+            {
+                var kind = scope.Lookup(selectorVar)?.Kind ?? SymbolKind.Variable;
+                branchScope.Shadow(selectorVar, guardType, kind);
+            }
+
+            if (selectorType is UnionType ut)
+            {
+                foreach (var alt in ut.Alternatives)
+                    if (SameType(alt, guardType))
+                        coveredAlts.Add(alt);
+            }
+            else if (SameType(selectorType, guardType))
+            {
+                coveredNonUnion = true;
+            }
+        }
+        else if (branch.Pattern is LiteralCasePatternAst lp)
+        {
+            var litType = LiteralType(lp.Value);
+            if (!IsCasePatternCompatible(selectorType, litType))
+            {
+                Error(lp.Span, $"Литерал несовместим с типом селектора '{selectorType}'");
+                return null;
+            }
+            // Reachability: тот же literal уже покрыт выше.
+            var litKey = lp.Value.Kind switch
+            {
+                LiteralKind.Undefined => (object)"__undefined__",
+                LiteralKind.Null => (object)"__null__",
+                _ => lp.Value.Value ?? (object)"__unknown__",
+            };
+            if (!coveredLiterals.Add(litKey))
+            {
+                Error(lp.Span, "Недостижимый литерал: уже покрыт предыдущей веткой");
+                return null;
+            }
+        }
+        else
+        {
+            return null;
+        }
+
+        return TypeOf(branch.Body, branchScope, expected);
+    }
+
+    /// <summary>
+    /// Анализ <c>Иначе => body</c>. Селектор сужается до комплемента
+    /// (альтернативы, не покрытые предыдущими ветками).
+    /// </summary>
+    private Type AnalyzeCaseElse(
+        ExprAst elseBody, ExprAst selector, Type selectorType, string? selectorVar,
+        Scope scope, Type? expected, HashSet<Type> coveredAlts)
+    {
+        var elseScope = new NarrowScope(scope);
+        if (selectorVar is not null && selectorType is UnionType ut)
+        {
+            var remaining = ut.Alternatives
+                .Where(a => !coveredAlts.Any(cv => SameType(cv, a)))
+                .ToList();
+            if (remaining.Count > 0)
+            {
+                var narrowed = remaining.Count == 1
+                    ? remaining[0]
+                    : new UnionType(remaining);
+                var kind = scope.Lookup(selectorVar)?.Kind ?? SymbolKind.Variable;
+                elseScope.Shadow(selectorVar, narrowed, kind);
+            }
+        }
+        return TypeOf(elseBody, elseScope, expected);
+    }
+
+    /// <summary>
+    /// Проверка полноты для <c>Выбор</c> без <c>Иначе</c>.
+    /// Union: все альтернативы должны быть покрыты type-паттернами.
+    /// Non-union: type-паттерн должен совпадать с типом селектора.
+    /// Literals не покрывают — для них нужен <c>Иначе</c>.
+    /// </summary>
+    private void CheckCaseExhaustive(
+        SourceSpan span, Type selectorType,
+        HashSet<Type> coveredAlts, bool coveredNonUnion)
+    {
+        if (selectorType is UnionType ut)
+        {
+            var uncovered = ut.Alternatives
+                .Where(a => !coveredAlts.Any(cv => SameType(cv, a)))
+                .ToList();
+            if (uncovered.Count > 0)
+                Error(span,
+                    $"Выбор без Иначе: не покрыты " +
+                    string.Join(", ", uncovered) +
+                    ". Добавьте ветки или Иначе.");
+            return;
+        }
+        if (!coveredNonUnion)
+            Error(span,
+                "Выбор без Иначе требует, чтобы type-паттерн покрывал тип селектора " +
+                "(либо добавьте Иначе для literal/partial matching).");
+    }
+
+    /// <summary>
+    /// Резолвит паттерн в Record или primitive-тип.
+    /// Qualified (A.Point) → через ProjectContext.Symbols.ResolveQualified.
+    /// Unqualified (Point) → через ResolveRecordType (scope + imports).
+    /// </summary>
+    private Type? ResolveCasePattern(TypeCasePatternAst p, Scope scope)
+    {
+        if (p.TypeName.Parts.Count >= 2)
+        {
+            if (_projectContext?.Symbols is not null)
+            {
+                var mod = p.TypeName.Parts[0];
+                var recName = string.Join(".", p.TypeName.Parts.Skip(1));
+                if (_projectContext.Symbols.ResolveQualified(mod, recName) is RecordType qr)
+                    return qr;
+            }
+            return null;
+        }
+
+        var name = p.TypeName.ToString();
+        var rec = ResolveRecordType(name, scope, emitAmbiguityError: false);
+        if (rec is not null) return rec;
+        var fromName = TypeConversion.FromName(name);
+        if (fromName is PrimitiveType) return fromName;
+        return null;
+    }
+
+    /// <summary>Совместимость pattern-типа с селектором: для union — хотя бы одна альтернатива.</summary>
+    private static bool IsCasePatternCompatible(Type selectorType, Type patternType)
+    {
+        if (selectorType is UnionType ut)
+            return ut.Alternatives.Any(a => TypeCompat.IsCompatible(a, patternType));
+        return TypeCompat.IsCompatible(selectorType, patternType);
+    }
+
+    /// <summary>Достижима ли ветка: не покрыт ли её тип предыдущими.</summary>
+    private static bool IsCaseBranchReachable(
+        Type guardType, Type selectorType,
+        HashSet<Type> coveredAlts, bool coveredNonUnion)
+    {
+        if (selectorType is UnionType ut)
+        {
+            var matching = ut.Alternatives
+                .Where(a => SameType(a, guardType))
+                .ToList();
+            if (matching.Count == 0) return true; // несoвместимость — отдельно
+            return !matching.All(a => coveredAlts.Any(c => SameType(c, a)));
+        }
+        return !(coveredNonUnion && SameType(guardType, selectorType));
+    }
+
+    /// <summary>
+    /// Тип результата <c>Выбор</c>: одиночный, если все ветки дают один тип,
+    /// иначе — union. При наличии <c>Unknown</c> в любой ветке — <c>Unknown</c>
+    /// (permissive, как в ternary).
+    /// </summary>
+    private static Type InferCaseReturn(IReadOnlyList<Type> bodyTypes)
+    {
+        if (bodyTypes.Count == 0) return Type.Unknown;
+        if (bodyTypes.Any(t => t is UnknownType)) return Type.Unknown;
+        if (bodyTypes.Count == 1) return bodyTypes[0];
+        return UnionType.Normalize(bodyTypes);
+    }
+
+    private Type TypeOfNew(NewExprAst n, Scope scope)
+    {
+        if (n.TypeName is null)
+            return Type.Unknown;
+
+        var typeName = n.TypeName.ToString();
+
+        var rt = ResolveRecordType(typeName, scope);
+        if (rt is not null)
+        {
+            var ctorType = new FunctionType(rt.Fields.Select(f => f.Type).ToArray(), rt);
+            var result = CheckFunctionCallArgs(ctorType, n.Arguments, scope, n.Span);
+
+            // Cross-module: имя "A.Point", текущий модуль ≠ "A" — записываем для RecordResolvePass
+            var recordModule = ExtractModulePart(rt.Name);
+            if (recordModule is not null
+                && !recordModule.Equals(_currentModuleName, StringComparison.OrdinalIgnoreCase))
+            {
+                _crossModuleRecords.NewExprQualifiedNames[n.Span] = rt.Name;
+            }
+
+            return result;
+        }
+
+        return new NamedType(typeName);
+    }
+
+    // ───────────── Lambda ─────────────
+
+    private Type TypeOfLambda(LambdaExprAst lam, Scope scope, FunctionType? expected)
+    {
+        var paramTypes = new List<Type>();
+        for (int i = 0; i < lam.Params.Count; i++)
+        {
+            var p = lam.Params[i];
+            Type t;
+            if (p.Type is not null)
+            {
+                t = TypeConversion.FromRef(p.Type);
+                if (expected is not null && i < expected.Parameters.Count
+                    && !IsCompatible(expected.Parameters[i], t))
+                {
+                    TypeErrorOrWarn(p.Span,
+                        $"Параметр лямбды {i + 1} имеет тип '{t}', " +
+                        $"но контекст ожидает '{expected.Parameters[i]}'");
+                }
+            }
+            else if (expected is not null && i < expected.Parameters.Count)
+                t = expected.Parameters[i];
+            else
+                t = Type.Unknown;
+            paramTypes.Add(t);
+            _typeTable[p.Span] = t;  // для hover на параметре
+        }
+
+        var lamScope = new Scope(scope);
+        for (int i = 0; i < lam.Params.Count; i++)
+            lamScope.TryDeclare(lam.Params[i].Name, paramTypes[i], SymbolKind.Parameter);
+
+        // Block-bodied лямбда: обходим блок, чтобы поймать вложенные NewExprAst,
+        // HoF-вызовы, и записать их для downstream-проходов (RecordResolvePass
+        // и т.п.). Expression-body обходится через TypeOf(lam.Body) ниже.
+        if (lam.BlockBody is not null)
+            CheckBlock(lam.BlockBody, lamScope, expected?.Return ?? Type.Undefined);
+
+        var returnExpected = expected?.Return;
+        var bodyType = TypeOf(lam.Body, lamScope, returnExpected);
+
+        // Если returnExpected содержит TypeVar — здесь не проверяем,
+        // снаружи CheckFunctionCallArgs сделает Unify (см. вызов выше).
+        if (returnExpected is not null
+            && !TypeUnifier.HasTypeVars(returnExpected)
+            && !TypeCompat.IsCompatible(returnExpected, bodyType))
+        {
+            TypeErrorOrWarn(lam.Body.Span,
+                $"Lambda body returns '{bodyType}', expected '{returnExpected}'");
+        }
+
+        return new FunctionType(paramTypes, bodyType);
+    }
+
+    // ───────────── Array literal ─────────────
+
+    private Type TypeOfArrayLiteral(ArrayLiteralExprAst arr, Scope scope)
+    {
+        if (arr.Elements.Count == 0)
+            return Type.Array(Type.Unknown);
+
+        if (arr.Elements.Any(e => e.IsSpread))
+        {
+            foreach (var el in arr.Elements) TypeOf(el.Value, scope);
+            return Type.Array(Type.Unknown);
+        }
+
+        var elementTypes = new List<Type>(arr.Elements.Count);
+        foreach (var el in arr.Elements)
+            elementTypes.Add(TypeOf(el.Value, scope));
+
+        var elementType = UnifyArrayElements(elementTypes, arr.Span);
+        return Type.Array(elementType);
+    }
+
+    private Type UnifyArrayElements(IReadOnlyList<Type> types, SourceSpan span)
+    {
+        var known = types.Where(t => t is not UnknownType).ToList();
+        if (known.Count == 0) return Type.Unknown;
+
+        var elementType = known[0];
+        for (int i = 1; i < known.Count; i++)
+        {
+            var t = known[i];
+            if (IsCompatible(elementType, t) && IsCompatible(t, elementType))
+                continue;
+            if (IsCompatible(elementType, t)) { elementType = t; continue; }
+            if (IsCompatible(t, elementType)) continue;
+
+            // Все элементы — структуры разных форм → fallback на NamedType("Структура")
+            if (AllStructLike(known))
+                return new NamedType("Структура");
+
+            var message = "Массив содержит элементы несовместимых типов: " +
+                          string.Join(", ", types.Select(x => $"'{x}'"));
+            if (_strict) Error(span, message);
+            else Warn(span, message + " (non-strict: use --strict to fail on this)");
+            return Type.Unknown;
+        }
+        return elementType;
+    }
+
+    private static bool AllStructLike(IReadOnlyList<Type> types)
+        => types.All(t => t is StructType
+            || (t is NamedType nt && nt.QualifiedName == "Структура"));
+
+    // ───────────── Struct literal ─────────────
+
+    private Type TypeOfStructLiteral(StructLiteralExprAst s, Scope scope)
+    {
+        var fields = new Dictionary<string, Type>(StringComparer.Ordinal);
+        bool hasUnknown = false;
+
+        foreach (var f in s.Fields)
+        {
+            switch (f)
+            {
+                case NamedStructFieldAst nf:
+                    fields[nf.Key.Trim('"')] = TypeOf(nf.Value, scope);
+                    break;
+                case SpreadStructFieldAst sf:
+                    var spread = TypeOf(sf.Value, scope);
+                    switch (spread)
+                    {
+                        case StructType st:
+                            foreach (var (k, v) in st.Fields) fields[k] = v;
+                            if (st.HasUnknownFields) hasUnknown = true;
+                            break;
+
+                        case RecordType rt:
+                            // Record — структура с маркером. Spread копирует поля (включая
+                            // __typedbsl_type в runtime), результат — обычная StructType:
+                            // компилятор не может гарантировать, что после добавления полей
+                            // это всё ещё валидный Record.
+                            foreach (var fld in rt.Fields)
+                                fields[fld.Name] = fld.Type;
+                            hasUnknown = true;   // могут быть ещё поля (методы, __typedbsl_type)
+                            break;
+
+                        case NamedType nt when nt.QualifiedName == "Структура":
+                            hasUnknown = true;
+                            break;
+
+                        case UnknownType:
+                            hasUnknown = true;
+                            break;
+
+                        default:
+                            Error(sf.Span,
+                                $"Spread-оператор ожидает Структуру, получено '{spread}'");
+                            hasUnknown = true;
+                            break;
+                    }
+                    break;
+            }
+        }
+        return new StructType(fields, hasUnknown);
+    }
+
+    private static bool HasLambdaArg(CallExprAst c)
+    => c.Arguments.Any(a => a is LambdaExprAst);
+
+    private bool IsImportedModuleName(string name, Scope scope)
+    {
+        // Локальная переменная/параметр с тем же именем выигрывает у импорта
+        if (scope.Lookup(name) is not null) return false;
+        if (_projectContext is null) return false;
+        if (_currentModuleName is null) return false;
+        if (!_projectContext.ByName.TryGetValue(_currentModuleName, out var m)) return false;
+        return m.Usings.Contains(name, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private IReadOnlyList<string> GetCurrentUsings()
+        => _projectContext is not null
+           && _currentModuleName is not null
+           && _projectContext.ByName.TryGetValue(_currentModuleName, out var m)
+            ? m.Usings
+            : Array.Empty<string>();
+
+    private static string? ExtractModulePart(string qualifiedName)
+    {
+        var dot = qualifiedName.LastIndexOf('.');
+        return dot > 0 ? qualifiedName[..dot] : null;
+    }
+
+    /// <summary>
+    /// Резолвинг имени в RecordType: сначала локально, потом через импорты.
+    /// Возвращает <c>null</c>, если имя не Record (или не найдено).
+    /// Ambiguous импорты → <c>null</c> (ошибка выдана в <see cref="TypeOfNew"/>).
+    /// </summary>
+    private RecordType? ResolveRecordType(string name, Scope scope, bool emitAmbiguityError = true)
+    {
+        // Если имя есть в scope (переменная, параметр, функция) — это НЕ
+        // Record-call. Cross-module поиск не имеет смысла: имя занято.
+        // Без этой проверки `X.` (incompleteAccess → Call(X, [])) где X —
+        // локальная переменная, а в импортах есть Record X — даёт false
+        // error «Record 'X' must be created via 'Новый X(...)'».
+        var sym = scope.Lookup(name);
+        if (sym is not null)
+            return sym.Type as RecordType;
+
+        if (_projectContext?.Symbols is null || _currentModuleName is null)
+            return null;
+
+        var resolution = _projectContext.Symbols.ResolveUnqualified(
+            _currentModuleName, GetCurrentUsings(), name);
+
+        if (resolution is NameResolution.Resolved resolved && resolved.Type is RecordType rt)
+            return rt;
+
+        if (emitAmbiguityError && resolution is NameResolution.Ambiguous ambiguous)
+        {
+            // Ошибка выдаётся в TypeOfNew / TypeOfCall — здесь только возвращаем null
+        }
+
+        return null;
+    }
+
+    private Type HandleCrossModuleCall(
+        string moduleName, string funcName, CallExprAst c, Scope scope)
+    {
+        if (_projectContext?.Symbols is null)
+        {
+            foreach (var a in c.Arguments)
+                if (a is not null) TypeOf(a, scope);
+            return Type.Unknown;
+        }
+
+        if (!_projectContext.Symbols.IsExported(moduleName, funcName))
+        {
+            Error(c.Span,
+                $"Function '{funcName}' in module '{moduleName}' is not exported.");
+            foreach (var a in c.Arguments)
+                if (a is not null) TypeOf(a, scope);
+            return Type.Unknown;
+        }
+
+        var type = _projectContext.Symbols.ResolveQualified(moduleName, funcName);
+        if (type is not FunctionType ft)
+        {
+            foreach (var a in c.Arguments)
+                if (a is not null) TypeOf(a, scope);
+            return Type.Unknown;
+        }
+
+        // Cross-module HoF с лямбдой: разрешено только в runtime-режиме
+        // (dispatcherModuleName != null). В single-file / форме — ошибка:
+        // лямбда материализуется локально, runtime-диспетчер её не знает.
+        if (HasLambdaArg(c) && _currentDispatcherModuleName is null)
+        {
+            Error(c.Span,
+                $"Cross-module HoF with lambda is not supported yet. " +
+                $"Module '{moduleName}' cannot invoke a lambda defined in the current module.");
+            foreach (var a in c.Arguments)
+                if (a is not null) TypeOf(a, scope);
+            return Type.Unknown;
+        }
+
+        return CheckFunctionCallArgs(ft, c.Arguments, scope, c.Span);
+    }
+
+    private void Error(SourceSpan span, string message)
+        => _diagnostics.Add(new Diagnostic(span, message, DiagnosticSeverity.Error));
+
+    private void Warn(SourceSpan span, string message)
+        => _diagnostics.Add(new Diagnostic(span, message, DiagnosticSeverity.Warning));
+
+    private void TypeErrorOrWarn(SourceSpan span, string message)
+    {
+        if (_strict) Error(span, message);
+        else Warn(span, message + " (non-strict: use --strict to fail on this)");
+    }
+}

@@ -4,6 +4,8 @@ using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Project;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class RuntimeModuleGeneratorTests
 {
@@ -17,8 +19,8 @@ public class RuntimeModuleGeneratorTests
 
         string? dispatcher = kind switch
         {
-            ModuleKind.ServerCommon => RuntimeModuleGenerator.ServerRuntimeName,
-            ModuleKind.ClientCommon => RuntimeModuleGenerator.ClientRuntimeName,
+            ModuleKind.ServerCommon => GeneratedNames.ServerRuntimeModuleName,
+            ModuleKind.ClientCommon => GeneratedNames.ClientRuntimeModuleName,
             _ => null,
         };
 
@@ -94,7 +96,7 @@ public class RuntimeModuleGeneratorTests
             new Dictionary<string, ModuleAst> { ["A"] = ast });
 
         Assert.Single(runtimes);
-        Assert.Equal(RuntimeModuleGenerator.ServerRuntimeName, runtimes[0].Name);
+        Assert.Equal(GeneratedNames.ServerRuntimeModuleName, runtimes[0].Name);
         Assert.Equal(ModuleKind.ServerCommon, runtimes[0].Kind);
 
         var code = N(new BslCodeGenerator().Generate(runtimes[0].Ast, emitDirectives: false).Code);
@@ -210,8 +212,8 @@ public class RuntimeModuleGeneratorTests
             new Dictionary<string, ModuleAst> { ["Srv"] = srv, ["Cli"] = cli });
 
         Assert.Equal(2, runtimes.Count);
-        var server = runtimes.Single(r => r.Name == RuntimeModuleGenerator.ServerRuntimeName);
-        var client = runtimes.Single(r => r.Name == RuntimeModuleGenerator.ClientRuntimeName);
+        var server = runtimes.Single(r => r.Name == GeneratedNames.ServerRuntimeModuleName);
+        var client = runtimes.Single(r => r.Name == GeneratedNames.ClientRuntimeModuleName);
 
         var serverCode = N(new BslCodeGenerator().Generate(server.Ast, emitDirectives: false).Code);
         var clientCode = N(new BslCodeGenerator().Generate(client.Ast, emitDirectives: false).Code);
@@ -237,7 +239,7 @@ public class RuntimeModuleGeneratorTests
             new Dictionary<string, ModuleAst> { ["Cli"] = cli });
 
         Assert.Single(runtimes);
-        Assert.Equal(RuntimeModuleGenerator.ClientRuntimeName, runtimes[0].Name);
+        Assert.Equal(GeneratedNames.ClientRuntimeModuleName, runtimes[0].Name);
         Assert.Equal(ModuleKind.ClientCommon, runtimes[0].Kind);
     }
 }

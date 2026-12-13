@@ -1,0 +1,98 @@
+# Архитектура TypedBSL
+
+Карта проекта: где что лежит и за что отвечает. Цель — быстро вернуть понимание
+проекта в целом и каждой его части.
+
+## Проекты (`src/`)
+
+| Проект | Назначение |
+|---|---|
+| `TypedBsl.Compiler` | Ядро: парсинг, семантика, lowering, кодогенерация. Не зависит от UI/LSP. |
+| `TypedBsl.Cli` | Консольная утилита (`typedbsl`): single-file и project-режимы. |
+| `TypedBsl.LanguageServer` | LSP-сервер (diagnostics, completion, hover, signature help, folding). |
+| `TypedBsl.Playground` | WASM-демо (Blazor): редактор + сгенерированный BSL. |
+
+## Конвейер компиляции
+
+```
+исходник (.tbsl)
+  │ BslParserService (ANTLR)  — текст → дерево разбора
+  ▼
+AstBuilder  — дерево разбора → AST (TypedBsl.Compiler.Ast)
+  │
+  ├─ Project mode: ProjectPipeline (Compilation/Project)
+  │    LoadProject → ValidateImports → LoadMetadata → BuildProjectSymbols →
+  │    per-module: CompilationPipeline → RuntimeModuleGenerator
+  │
+  └─ Single-file: CompilationPipeline (Compilation)
+       Passes (Compilation/Passes): CommentCapture → ControlCommentApply →
+         ResolveModuleContext → SemanticAnalyze → MatchDesugar → UfcsDesugar →
+         SemanticRecheck → Defunctionalize → ContextValidate
+       ↓
+       Lowering (Lowering/): LetDesugar → InlineArray/Struct → RecordDesugar →
+         RecordMethodCallDesugar → RecordResolve → EscapeAnalysis →
+         RewriteHoFBodies → LambdaMaterializer
+       ↓
+       BslCodeGenerator (Codegen) — AST → BSL-текст
+```
+
+Ключевая идея: **всё в Compiler — это последовательность проходов над AST**.
+Проходы двух видов:
+
+- `IAstPass` (`Compilation/Passes/`) — трансформация одного модуля, производит
+  `ModuleAst` + диагностики. Запускаются `CompilationPipeline`.
+- `IProjectPass` (`Compilation/Project/`) — работают с целым проектом (несколько
+  модулей), производят `ProjectPipelineResult`. Запускаются `ProjectPipeline`.
+
+## Структура `TypedBsl.Compiler`
+
+### Корень
+`AstBuilder`, `BslParserService`, `ParseError`, `GeneratedNames`, `GlobalUsings` —
+публичные «точки входа» компилятора. `GeneratedNames` — единый источник имён,
+генерируемых в выходном BSL (`__typedbsl_*`).
+
+### `Ast/` — узлы AST (чистые данные)
+`Declarations`, `Expressions`, `Statements`, отдельные узлы (`LambdaExprAst`,
+`CaseExprAst`, ...). Никакой логики — только структуры. `MethodContext`,
+`SourceSpan` — служебные типы AST.
+
+### `Codegen/` — генерация BSL
+`BslCodeGenerator` — AST → BSL-текст (helper'ы HoF, record-конструкторы, диспетчеры).
+`IntrinsicRegistry` — таблица интринсиков (`Преобразовать` → Map, ...).
+
+### `Compilation/` — конвейер компиляции
+- `CompilationPipeline` — single-file конвейер.
+- `IAstPass`, `PassContext`, `ModuleKind`, `ControlCommentParser`, `ProjectManifest`.
+- `Passes/` — `IAstPass`-проходы.
+- `Project/` — проект: `ProjectPipeline`, `ProjectContext`, `ProjectSymbolTable`,
+  `RuntimeModuleGenerator`, загрузка/валидация модулей.
+
+### `Lowering/` — понижение AST (сахар → примитивы)
+`LetDesugar`, `InlineArray/StructDesugar`, `RecordDesugar`/`RecordMethodCallDesugar`/
+`RecordResolve`, `EscapeAnalysis`, `RewriteHoFBodies`, `LambdaMaterializer`.
+
+### `Semantics/` — типы, анализ, данные
+- `Types/` — определения типов: `Type` (базовый + `PrimitiveType`, `NamedType`,
+  `FunctionType`, `UnknownType`, `TypeConversion`), `RecordType`, `StructType`,
+  `ArrayType`, `MapType`, `TableType`, `PlatformType`, `UnionType`, `TypeVarType`,
+  а также `TypeCompat` (совместимость) и `TypeUnifier`.
+- `Analysis/` — семантический анализ: `SemanticAnalyzer` (типизация выражений,
+  member access, вызовы, narrowing), `FreeVarCollector` (свободные переменные),
+  `Defunctionalizer` (специализация HoF).
+- `Metadata/` — загрузка метаданных из XML (`MetadataLoader`, `MetadataIndex`,
+  `MetadataTypeMapper`).
+- `Platform/` — платформенные данные 1С из JSON (`platform-types.json`,
+  `platform-functions.json`, `platform-overrides.json`): `PlatformTypeRegistry`,
+  `PlatformFunctionRegistry`, `PlatformTypeFactory` (шаблон-специализация).
+- `Query/` — запросы для LSP: `TypeInfoProvider` (тип в позиции), `TypeMembers`
+  (completion), `AstQuery`, `FoldingRanges`, `SignatureHelpData`.
+- Инфраструктура (в корне): `Symbol` (scope/символы), `Diagnostic`,
+  `CommentAttachments`, `BinaryOpPrecedence`, `CrossModuleRecordUsage`,
+  `RecordMethodCallInfo`.
+
+## Примечания
+
+- Пространства имён соответствуют папкам. Семантический тип `Type` живёт в
+  `Semantics/Types` и доступен как `Type` через `GlobalUsings.cs` (алиас,
+  чтобы не конфликтовать с `System.Type`).
+- `GeneratedNames.cs` — все `__typedbsl_*`-имена, чтобы не размазывать по коду.

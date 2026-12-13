@@ -8,6 +8,8 @@ using TypedBsl.Compiler.Semantics.Query;
 using LspSignatureHelp = OmniSharp.Extensions.LanguageServer.Protocol.Models.SignatureHelp;
 using LspSignatureInformation = OmniSharp.Extensions.LanguageServer.Protocol.Models.SignatureInformation;
 using LspParameterInformation = OmniSharp.Extensions.LanguageServer.Protocol.Models.ParameterInformation;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer;
 

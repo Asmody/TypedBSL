@@ -1,4 +1,5 @@
 ﻿using System.Xml.Linq;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Semantics.Metadata;
 

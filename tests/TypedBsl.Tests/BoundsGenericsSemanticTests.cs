@@ -3,6 +3,8 @@ using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class BoundsGenericsSemanticTests
 {

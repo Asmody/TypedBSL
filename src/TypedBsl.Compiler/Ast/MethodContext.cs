@@ -1,3 +1,4 @@
+﻿using TypedBsl.Compiler.Semantics.Analysis;
 namespace TypedBsl.Compiler.Ast;
 
 /// <summary>
@@ -21,13 +22,8 @@ public static class MethodContextExtensions
     /// Server (и Unknown) — базовое имя; остальные — с суффиксом, чтобы
     /// клиентские и серверные лямбды не смешивались в одном диспетчере.
     /// </summary>
-    public static string DispatcherName(this MethodContext ctx) => ctx switch
-    {
-        MethodContext.Client => "__typedbsl_invoke_client",
-        MethodContext.ServerNoContext => "__typedbsl_invoke_server_nocontext",
-        MethodContext.ClientOnServerNoContext => "__typedbsl_invoke_client_on_server_nocontext",
-        _ => "__typedbsl_invoke",
-    };
+    public static string DispatcherName(this MethodContext ctx)
+        => GeneratedNames.Invoke + ctx.Suffix();
 
     /// <summary>
     /// Текст директивы для эмита. <c>null</c> для Server — в модуле формы это

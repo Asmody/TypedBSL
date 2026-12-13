@@ -4,6 +4,8 @@ using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Project;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class RuntimeCrossModuleTests
 {
@@ -85,7 +87,7 @@ public class RuntimeCrossModuleTests
         var bAst = ctx.ByName["B"].Ast;
         var pipeline = CompilationPipeline.CreateDefault().Run(
             bAst, isStrict: true, project: ctx,
-            dispatcherModuleName: RuntimeModuleGenerator.ServerRuntimeName);
+            dispatcherModuleName: GeneratedNames.ServerRuntimeModuleName);
 
         Assert.False(pipeline.HasErrors, string.Join("; ", pipeline.Diagnostics));
         Assert.DoesNotContain(pipeline.Diagnostics, d => d.Message.Contains("Cross-module HoF"));
@@ -112,7 +114,7 @@ public class RuntimeCrossModuleTests
         var result = RunModule(
             "Функция Тест(): Число Перем R: Число; R = A.Применить(x => x * 2, 5); Возврат R; КонецФункции",
             "B", ModuleKind.ServerCommon, ctx,
-            RuntimeModuleGenerator.ServerRuntimeName);
+            GeneratedNames.ServerRuntimeModuleName);
 
         Assert.True(result.Success, string.Join("; ", result.Diagnostics));
         var code = N(result.Code);
@@ -162,7 +164,7 @@ public class RuntimeCrossModuleTests
             КонецФункции
             """,
             "B", ModuleKind.ServerCommon, ctx,
-            RuntimeModuleGenerator.ServerRuntimeName);
+            GeneratedNames.ServerRuntimeModuleName);
 
         // Ожидаемо: UFCS не сработал → SemanticAnalyzer ругается
         // «Function 'Преобразовать' in module 'Коллекции' is not exported»

@@ -3,6 +3,8 @@ using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class PlatformTypesTests
 {
@@ -37,12 +39,13 @@ public class PlatformTypesTests
     [Fact]
     public void CatalogManager_СоздатьЭлемент_ReturnsObject()
     {
+        // Записать() в 1С — процедура (возвращает Неопределено), а не Булево.
         var diags = Analyze("""
-        Функция F(): Булево
+        Процедура Тест()
             Объект = Справочники.Номенклатура.СоздатьЭлемент();
             Объект.Наименование = "Тест";
-            Возврат Объект.Записать();
-        КонецФункции
+            Объект.Записать();
+        КонецПроцедуры
         """);
         Assert.Empty(diags);
     }

@@ -1,6 +1,7 @@
 ﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Lowering;
 
@@ -278,7 +279,7 @@ public sealed class RecordMethodCallDesugarPass : IAstPass
                     foreach (var a in c.Arguments)
                         invokeArgs.Add(a is null ? null : RewriteExpr(a));
                     return new CallExprAst(c.Span,
-                        new IdentifierExprAst(c.Span, "__typedbsl_invoke"),
+                        new IdentifierExprAst(c.Span, GeneratedNames.Invoke),
                         invokeArgs);
                 }
 
@@ -306,7 +307,7 @@ public sealed class RecordMethodCallDesugarPass : IAstPass
             var dot = recordName.LastIndexOf('.');
             var shortName = dot > 0 ? recordName[(dot + 1)..] : recordName;
             var targetModule = dot > 0 ? recordName[..dot] : null;
-            var helperShort = $"__typedbsl_record_{shortName}_{info.MemberName}";
+            var helperShort = GeneratedNames.RecordMethodHelperName(shortName, info.MemberName);
 
             if (targetModule is not null
                 && !targetModule.Equals(currentModuleName, StringComparison.OrdinalIgnoreCase))

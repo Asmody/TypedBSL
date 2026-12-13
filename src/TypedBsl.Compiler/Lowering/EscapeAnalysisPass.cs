@@ -1,8 +1,9 @@
-using TypedBsl.Compiler.Ast;
+﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Passes;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Lowering;
 

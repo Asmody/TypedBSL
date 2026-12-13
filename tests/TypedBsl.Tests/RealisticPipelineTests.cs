@@ -3,6 +3,8 @@ using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class RealisticPipelineTests
 {
@@ -19,7 +21,7 @@ public class RealisticPipelineTests
     public void Playground_Example_Compiles()
     {
         var diags = Analyze("""
-        Record Sale(Product: Строка, Quantity: Число, Price: Число) Экспорт {
+        Record Sale(Product: Строка, Quantity: Число, Price: Число) Экспорт
             Функция Total(): Число
                 Возврат this.Quantity * this.Price;
             КонецФункции
@@ -27,7 +29,7 @@ public class RealisticPipelineTests
             Функция IsExpensive(): Булево
                 Возврат this.Price > 1000;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция ЗагрузитьПродажи(): Массив<Sale>
             Запрос = Новый Запрос(
@@ -78,11 +80,11 @@ public class RealisticPipelineTests
     public void Record_With_Methods_This_Works()
     {
         var diags = Analyze("""
-        Record Sale(Quantity: Число, Price: Число) Экспорт {
+        Record Sale(Quantity: Число, Price: Число) Экспорт
             Функция Total(): Число
                 Возврат this.Quantity * this.Price;
             КонецФункции
-        }
+        КонецРекорда
         """);
         Assert.Empty(diags);
     }
@@ -91,11 +93,11 @@ public class RealisticPipelineTests
     public void Ufcs_Chain_Filter_Then_Map()
     {
         var diags = Analyze("""
-        Record Sale(Product: Строка, Price: Число) Экспорт {
+        Record Sale(Product: Строка, Price: Число) Экспорт
             Функция IsExpensive(): Булево
                 Возврат this.Price > 1000;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция Дорогие(Продажи: Массив<Sale>): Массив<Строка>
             Возврат Продажи
@@ -110,11 +112,11 @@ public class RealisticPipelineTests
     public void Ufcs_Reduce_With_Method_Call()
     {
         var diags = Analyze("""
-        Record Sale(Quantity: Число, Price: Число) Экспорт {
+        Record Sale(Quantity: Число, Price: Число) Экспорт
             Функция Total(): Число
                 Возврат this.Quantity * this.Price;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция Общая(Продажи: Массив<Sale>): Число
             Возврат Продажи.Свернуть((Acc, S) => Acc + S.Total(), 0);

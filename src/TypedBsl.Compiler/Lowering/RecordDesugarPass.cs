@@ -1,17 +1,18 @@
 ﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Lowering;
 
 /// <summary>
 /// Разворачивает методы Record'ов в helper-функции:
 ///
-///   Record Point(X: Число, Y: Число) {
+///   Record Point(X: Число, Y: Число)
 ///       Функция IsOrigin(): Булево
 ///           Возврат this.X = 0 И this.Y = 0;
 ///       КонецФункции
-///   }
+///   КонецРекорда
 ///
 ///   ↓
 ///
@@ -78,7 +79,7 @@ public sealed class RecordDesugarPass : IAstPass
 
         return new FuncDeclAst(
             Span: method.Span,
-            Name: $"__typedbsl_record_{rec.Name}_{method.Name}",
+            Name: GeneratedNames.RecordMethodHelperName(rec.Name, method.Name),
             Params: newParams,
             LocalVars: method.LocalVars,
             ReturnType: method.ReturnType,

@@ -1,5 +1,7 @@
 ﻿using OmniSharp.Extensions.LanguageServer.Protocol.Models;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer.Tests;
 
@@ -15,11 +17,11 @@ public class CompletionTests
     {
         var h = new LspTestHarness();
         h.Open("""
-        Record Point(X: Число, Y: Число) Экспорт {
+        Record Point(X: Число, Y: Число) Экспорт
             Функция Length(): Число
                 Возврат 0;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция F(P: Point)
             P.

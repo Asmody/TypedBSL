@@ -1,6 +1,8 @@
 ﻿using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer;
 
@@ -28,23 +30,45 @@ public sealed class KnownPlatformNames
     private const long MaxFileBytes = 5 * 1024 * 1024;         // 5MB per file
     private const long MaxTotalBytes = 100 * 1024 * 1024;      // 100MB total
 
-    /// <summary>Root → precompiled regex. Captures первая группа = имя.</summary>
-    private static readonly IReadOnlyDictionary<string, Regex> RootRegexes =
-        new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// Root → паттерны «платформенного имени»: сам root (<c>Справочники</c>) и все
+    /// его type-префиксы (<c>СправочникСсылка</c>, <c>СправочникОбъект</c>, ...).
+    /// Все они в коде предваряют имя сущности (<c>Справочники.X</c>,
+    /// <c>СправочникСсылка.X</c>), поэтому для completion дают один и тот же список
+    /// entity-имён.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string[]> RootPatterns =
+        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
-            ["Справочники"] = BuildRegex("Справочники"),
-            ["Документы"] = BuildRegex("Документы"),
-            ["Перечисления"] = BuildRegex("Перечисления"),
-            ["ПланыСчетов"] = BuildRegex("ПланыСчетов"),
-            ["ПланыВидовХарактеристик"] = BuildRegex("ПланыВидовХарактеристик"),
-            ["РегистрыСведений"] = BuildRegex("РегистрыСведений"),
-            ["РегистрыНакопления"] = BuildRegex("РегистрыНакопления"),
-            ["БизнесПроцессы"] = BuildRegex("БизнесПроцессы"),
-            ["Задачи"] = BuildRegex("Задачи"),
+            ["Справочники"] = new[] { "Справочники", "СправочникСсылка", "СправочникОбъект", "СправочникМенеджер", "СправочникВыборка" },
+            ["Документы"] = new[] { "Документы", "ДокументСсылка", "ДокументОбъект", "ДокументМенеджер", "ДокументВыборка" },
+            ["Перечисления"] = new[] { "Перечисления", "ПеречислениеСсылка", "ПеречислениеМенеджер" },
+            ["ПланыСчетов"] = new[] { "ПланыСчетов", "ПланСчетовСсылка", "ПланСчетовОбъект", "ПланСчетовМенеджер" },
+            ["ПланыВидовХарактеристик"] = new[] { "ПланыВидовХарактеристик", "ПланВидовХарактеристикСсылка", "ПланВидовХарактеристикОбъект", "ПланВидовХарактеристикМенеджер" },
+            ["ПланыВидовРасчета"] = new[] { "ПланыВидовРасчета", "ПланВидовРасчетаСсылка", "ПланВидовРасчетаОбъект", "ПланВидовРасчетаМенеджер" },
+            ["РегистрыСведений"] = new[] { "РегистрыСведений", "РегистрСведенийМенеджер", "РегистрСведенийНаборЗаписей", "РегистрСведенийКлючЗаписи" },
+            ["РегистрыНакопления"] = new[] { "РегистрыНакопления", "РегистрНакопленияМенеджер", "РегистрНакопленияНаборЗаписей", "РегистрНакопленияКлючЗаписи" },
+            ["РегистрыБухгалтерии"] = new[] { "РегистрыБухгалтерии", "РегистрБухгалтерииМенеджер", "РегистрБухгалтерииНаборЗаписей", "РегистрБухгалтерииКлючЗаписи" },
+            ["РегистрыРасчета"] = new[] { "РегистрыРасчета", "РегистрРасчетаМенеджер", "РегистрРасчетаНаборЗаписей", "РегистрРасчетаКлючЗаписи" },
+            ["БизнесПроцессы"] = new[] { "БизнесПроцессы", "БизнесПроцессСсылка", "БизнесПроцессОбъект", "БизнесПроцессМенеджер" },
+            ["Задачи"] = new[] { "Задачи", "ЗадачаСсылка", "ЗадачаОбъект", "ЗадачаМенеджер" },
         };
 
-    private static Regex BuildRegex(string root) => new(
-        @"\b" + Regex.Escape(root) + @"\.([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)",
+    /// <summary>Root → precompiled regex'ы (root + type-префиксы). Captures первая группа = имя.</summary>
+    private static readonly IReadOnlyDictionary<string, Regex[]> RootRegexes =
+        RootPatterns.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Value.Select(BuildRegex).ToArray(),
+            StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Type-префикс → root (<c>СправочникСсылка</c> → <c>Справочники</c>).</summary>
+    private static readonly IReadOnlyDictionary<string, string> TypePrefixToRoot =
+        RootPatterns
+            .SelectMany(kv => kv.Value.Skip(1).Select(p => (Prefix: p, Root: kv.Key)))
+            .ToDictionary(x => x.Prefix, x => x.Root, StringComparer.OrdinalIgnoreCase);
+
+    private static Regex BuildRegex(string pattern) => new(
+        @"\b" + Regex.Escape(pattern) + @"\.([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     // Root → set of names, union across files.
@@ -73,6 +97,16 @@ public sealed class KnownPlatformNames
 
     /// <summary>Есть ли root в индексе (для special-case в completion).</summary>
     public bool IsKnownRoot(string root) => RootRegexes.ContainsKey(root);
+
+    /// <summary>
+    /// Имена сущностей для type-префикса (<c>СправочникСсылка</c> → имена каталогов,
+    /// <c>ДокументОбъект</c> → имена документов, ...). <c>null</c> — не type-префикс.
+    /// </summary>
+    public IReadOnlyCollection<string>? GetTypePrefixNames(string prefix)
+        => TypePrefixToRoot.TryGetValue(prefix, out var root) ? GetNames(root) : null;
+
+    /// <summary>Является ли имя type-префиксом платформенного типа.</summary>
+    public bool IsTypePrefix(string prefix) => TypePrefixToRoot.ContainsKey(prefix);
 
     private readonly object _initLock = new();
     private volatile bool _initialized;
@@ -185,13 +219,15 @@ public sealed class KnownPlatformNames
             ct.ThrowIfCancellationRequested();
             var text = File.ReadAllText(path);
             var result = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (root, regex) in RootRegexes)
+            foreach (var (root, regexes) in RootRegexes)
             {
-                var matches = regex.Matches(text);
-                if (matches.Count == 0) continue;
                 var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (Match m in matches)
-                    if (m.Groups.Count > 1) set.Add(m.Groups[1].Value);
+                foreach (var regex in regexes)
+                {
+                    var matches = regex.Matches(text);
+                    foreach (Match m in matches)
+                        if (m.Groups.Count > 1) set.Add(m.Groups[1].Value);
+                }
                 if (set.Count > 0) result[root] = set;
             }
             return (result, info.Length);

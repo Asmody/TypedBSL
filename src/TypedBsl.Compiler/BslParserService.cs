@@ -1,4 +1,5 @@
-using Antlr4.Runtime;
+﻿using Antlr4.Runtime;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler;
 

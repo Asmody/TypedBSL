@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Semantics;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Types;
 
 /// <summary>
 /// Union-тип: A | B | C. Порядок альтернатив стабилен (first-occurrence),

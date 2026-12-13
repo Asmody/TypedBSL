@@ -4,6 +4,8 @@ using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class RecordContextTests
 {
@@ -116,11 +118,11 @@ public class RecordContextTests
     public void Client_Method_Call_Is_Error()
     {
         var diags = Analyze("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
 
         &НаКлиенте
         Функция Тест(): Число
@@ -137,11 +139,11 @@ public class RecordContextTests
     public void Server_Method_Call_Works()
     {
         var r = RunCode("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
 
         &НаСервере
         Функция Тест(): Число

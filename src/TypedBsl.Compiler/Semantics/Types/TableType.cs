@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Semantics;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Types;
 
 /// <summary>
 /// Контейнер-таблица: табличная часть объекта (<c>ДокументОбъект.X.Товары</c>,
@@ -10,7 +11,7 @@
 /// Пользователь не пишет <c>X: ТабличнаяЧасть.X.Y</c> в аннотации — TS живёт
 /// только внутри объекта.
 ///
-/// <see cref="RowType"/> — тип строки: <c>RecordType("СтрокаТаблицы.X.Y", ...)</c>
+/// <see cref="RowType"/> — тип строки: <c>PlatformType("СтрокаТаблицы.X.Y", ...)</c>
 /// с полями <c>НомерСтроки</c>, <c>Ссылка</c> + колонки.
 /// <see cref="Columns"/> — колонки для hover/completion на самой TS
 /// (<c>D.Товары.Цена</c> — редко, но валидно в 1С).

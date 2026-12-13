@@ -55,7 +55,7 @@
       "patterns": [
         {
           "name": "keyword.control.typedbsl",
-          "match": "(?i)\\b(Record|Выбор|Когда|КонецВыбора)\\b"
+          "match": "(?i)\\b(Record|Рекорд|EndRecord|КонецРекорда|Выбор|Когда|КонецВыбора)\\b"
         }
       ]
     },

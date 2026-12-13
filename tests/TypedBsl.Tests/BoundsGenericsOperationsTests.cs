@@ -3,6 +3,8 @@ using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class BoundsGenericsOperationsTests
 {
@@ -89,13 +91,13 @@ public class BoundsGenericsOperationsTests
     public void Method_Call_On_Record_Bound_Works()
     {
         var diags = Analyze("""
-        Record Point(X: Число, Y: Число) Экспорт {
+        Record Point(X: Число, Y: Число) Экспорт
             Функция DistanceTo(Other: Point): Число
                 DX: Число = this.X - Other.X;
                 DY: Число = this.Y - Other.Y;
                 Возврат Sqrt(DX * DX + DY * DY);
             КонецФункции
-        }
+        КонецРекорда
 
         Функция Dist<T: Point>(A: T, B: T): Число
             Возврат A.DistanceTo(B);

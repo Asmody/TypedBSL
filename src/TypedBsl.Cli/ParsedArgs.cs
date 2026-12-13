@@ -1,4 +1,6 @@
 ﻿using TypedBsl.Compiler.Compilation;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Cli;
 

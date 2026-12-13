@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Semantics;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Types;
 
 /// <summary>
 /// Тип Record'а с полями и методами. Nominal — два Record'а с одинаковыми
@@ -16,13 +17,7 @@ public sealed record RecordType(
     string Name,
     IReadOnlyList<RecordField> Fields,
     IReadOnlyDictionary<string, FunctionType>? Methods,
-    /// <summary>
-    /// <c>true</c> для платформенных типов (<c>СправочникСсылка.X</c> и т.п.):
-    /// у них есть пользовательские реквизиты, известные только из метаданных.
-    /// Неизвестные поля/методы → <c>Unknown</c> без диагностики (P2-11).
-    /// User Records — <c>false</c> (неизвестное поле = error).
-    /// </summary>
-    bool HasUnknownFields = false) : Type
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? MethodParamNames = null) : Type
 {
     public IReadOnlyDictionary<string, FunctionType> MethodsOrEmpty =>
         Methods ?? EmptyMethods;
@@ -43,6 +38,12 @@ public sealed record RecordType(
 
     public FunctionType? GetMethod(string name)
         => MethodsOrEmpty.TryGetValue(name, out var m) ? m : null;
+
+    /// <summary>Имена параметров метода (для подписей в LSP). Пусто, если неизвестны.</summary>
+    public IReadOnlyList<string> GetMethodParamNames(string name)
+        => MethodParamNames is not null && MethodParamNames.TryGetValue(name, out var names)
+            ? names
+            : System.Array.Empty<string>();
 }
 
 public sealed record RecordField(string Name, Type Type);

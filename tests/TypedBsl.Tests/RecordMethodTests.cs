@@ -4,6 +4,8 @@ using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class RecordMethodTests
 {
@@ -35,11 +37,11 @@ public class RecordMethodTests
     {
         var m = new AstBuilder().Build(
             new BslParserService().Parse("""
-            Record Point(X: Число, Y: Число) {
+            Record Point(X: Число, Y: Число)
                 Функция Sum(): Число
                     Возврат this.X + this.Y;
                 КонецФункции
-            }
+            КонецРекорда
             """).Tree);
         var rec = m.RecordsOrEmpty.Single();
         Assert.Equal(2, rec.Fields.Count);
@@ -53,11 +55,11 @@ public class RecordMethodTests
     public void Method_Generates_Helper_With_This_Param()
     {
         var r = RunCode("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
         """);
         Assert.True(r.Success, string.Join("; ", r.Diagnostics));
         Assert.Contains("Функция __typedbsl_record_Point_Sum(__this)", r.Code);
@@ -68,11 +70,11 @@ public class RecordMethodTests
     public void Method_Call_Is_Rewritten_To_Helper()
     {
         var r = RunCode("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
 
         Процедура Тест()
             P = Новый Point(1, 2);
@@ -87,11 +89,11 @@ public class RecordMethodTests
     public void Method_With_Args_Receives_Them_After_This()
     {
         var r = RunCode("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Scale(K: Число): Point
                 Возврат Новый Point(this.X * K, this.Y * K);
             КонецФункции
-        }
+        КонецРекорда
 
         Процедура Тест()
             P = Новый Point(1, 2);
@@ -109,11 +111,11 @@ public class RecordMethodTests
     public void Method_Return_Type_Is_Checked()
     {
         var diags = Analyze("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
 
         Процедура Тест()
             P = Новый Point(1, 2);
@@ -127,11 +129,11 @@ public class RecordMethodTests
     public void Method_Wrong_Return_Type_Is_Error()
     {
         var diags = Analyze("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат "не число";
             КонецФункции
-        }
+        КонецРекорда
         """);
         Assert.Contains(diags, d => d.Severity == DiagnosticSeverity.Error);
     }
@@ -140,11 +142,11 @@ public class RecordMethodTests
     public void Method_Wrong_Arg_Type_At_Callsite_Is_Error()
     {
         var diags = Analyze("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Scale(K: Число): Point
                 Возврат Новый Point(this.X * K, this.Y * K);
             КонецФункции
-        }
+        КонецРекорда
 
         Процедура Тест()
             P = Новый Point(1, 2);
@@ -174,7 +176,7 @@ public class RecordMethodTests
     public void This_Method_Call_Works()
     {
         var r = RunCode("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
@@ -182,7 +184,7 @@ public class RecordMethodTests
             Функция DoubleSum(): Число
                 Возврат this.Sum() * 2;
             КонецФункции
-        }
+        КонецРекорда
 
         Процедура Тест()
             P = Новый Point(1, 2);
@@ -200,11 +202,11 @@ public class RecordMethodTests
     public void Field_Function_And_Method_Both_Work()
     {
         var r = RunCode("""
-        Record Holder(X: Число, F: (Число) => Число) {
+        Record Holder(X: Число, F: (Число) => Число)
             Функция Double(): Число
                 Возврат X * 2;
             КонецФункции
-        }
+        КонецРекорда
 
         Процедура Тест()
             H = Новый Holder(5, x => x + 1);
@@ -223,11 +225,11 @@ public class RecordMethodTests
     public void Duplicate_Field_And_Method_Name_Is_Error()
     {
         var diags = Analyze("""
-        Record Bad(X: Число) {
+        Record Bad(X: Число)
             Функция X(): Число
                 Возврат 1;
             КонецФункции
-        }
+        КонецРекорда
         """);
         Assert.Contains(diags, d =>
             d.Message.Contains("used both as field and method"));
@@ -237,11 +239,11 @@ public class RecordMethodTests
     public void Generic_Method_In_Record_Is_Error()
     {
         var diags = Analyze("""
-        Record Bad(X: Число) {
+        Record Bad(X: Число)
             Функция Map<T>(F: (T) => T): T
                 Возврат F(X);
             КонецФункции
-        }
+        КонецРекорда
         """);
         Assert.Contains(diags, d =>
             d.Message.Contains("Generic methods in Records"));
@@ -253,16 +255,16 @@ public class RecordMethodTests
     public void Two_Records_Same_Fields_Different_Methods_Are_Not_Compatible()
     {
         var diags = Analyze("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
-        Record Coord(X: Число, Y: Число) {
+        КонецРекорда
+        Record Coord(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция F(P: Point)
         КонецФункции

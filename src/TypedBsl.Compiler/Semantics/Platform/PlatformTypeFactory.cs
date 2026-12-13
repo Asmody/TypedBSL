@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Semantics.Platform;
 
@@ -13,8 +14,8 @@ namespace TypedBsl.Compiler.Semantics.Platform;
 /// это metadata-задача (P2-12).
 ///
 /// Кэш — <see cref="ConcurrentDictionary{TKey,TValue}"/>. Для одного X
-/// возвращается **один и тот же instance** <see cref="RecordType"/> — это
-/// критично для record-equality в <c>IsCompatible</c> (RecordType использует
+/// возвращается **один и тот же instance** <see cref="PlatformType"/> — это
+/// критично для record-equality в <c>IsCompatible</c> (PlatformType использует
 /// ref-equality на словарях полей/методов). Все cross-references внутри
 /// платформенных типов — <c>NamedType</c> (без рекурсии в кэше),
 /// разрешаются при member access через <c>SemanticAnalyzer</c>.
@@ -42,7 +43,7 @@ public static class PlatformTypeFactory
         "ЗадачаСсылка", "ЗадачаОбъект", "ЗадачаМенеджер",
     };
 
-    private static readonly ConcurrentDictionary<string, RecordType> _cache =
+    private static readonly ConcurrentDictionary<string, PlatformType> _cache =
         new(StringComparer.OrdinalIgnoreCase);
 
     public static bool IsManagerRoot(string name) => _managerRoots.Contains(name);
@@ -61,8 +62,8 @@ public static class PlatformTypeFactory
         _ => null,
     };
 
-    /// <summary><c>Справочники.X</c> → <c>RecordType("СправочникМенеджер.X", methods)</c>.</summary>
-    public static RecordType? ResolveManager(string rootName, string entityName)
+    /// <summary><c>Справочники.X</c> → <c>PlatformType("СправочникМенеджер.X", methods)</c>.</summary>
+    public static PlatformType? ResolveManager(string rootName, string entityName)
     {
         var category = ManagerRootCategory(rootName);
         if (category is null) return null;
@@ -74,10 +75,10 @@ public static class PlatformTypeFactory
     }
 
     /// <summary>
-    /// <c>"СправочникСсылка.X"</c> → <c>RecordType</c>. <c>null</c> — не
+    /// <c>"СправочникСсылка.X"</c> → <c>PlatformType</c>. <c>null</c> — не
     /// <c>&lt;Prefix&gt;.X</c> или prefix не из списка.
     /// </summary>
-    public static RecordType? ResolvePlatformType(string qualifiedName)
+    public static PlatformType? ResolvePlatformType(string qualifiedName)
     {
         var dot = qualifiedName.IndexOf('.');
         if (dot <= 0 || dot == qualifiedName.Length - 1) return null;
@@ -128,335 +129,155 @@ public static class PlatformTypeFactory
 
     // ───────────── builders ─────────────
 
-    private static RecordType BuildManager(string category, string entityName) => category switch
-    {
-        "Справочник" => BuildCatalogManager(entityName),
-        "Документ" => BuildDocumentManager(entityName),
-        "Перечисление" => BuildEnumManager(entityName),
-        _ => EmptyPlatform($"{category}Менеджер.{entityName}"),
-    };
+    private static PlatformType BuildManager(string category, string entityName)
+        => BuildFromRegistry($"{category}Менеджер", entityName);
 
-    private static RecordType BuildPlatformType(string prefix, string entityName)
-        => prefix.ToLowerInvariant() switch
-        {
-            "справочникссылка" => BuildCatalogRef(entityName),
-            "справочникобъект" => BuildCatalogObject(entityName),
-            "справочниквыборка" => BuildCatalogSelection(entityName),
-            "документссылка" => BuildDocumentRef(entityName),
-            "документобъект" => BuildDocumentObject(entityName),
-            "документвыборка" => BuildDocumentSelection(entityName),
-            "перечислениессылка" => BuildEnumRef(entityName),
-            "регистрсведенийменеджер" => EmptyPlatform($"{prefix}.{entityName}"),
-            "регистрнакопленияменеджер" => EmptyPlatform($"{prefix}.{entityName}"),
-            _ => EmptyPlatform($"{prefix}.{entityName}"),
-        };
+    private static PlatformType BuildPlatformType(string prefix, string entityName)
+        => BuildFromRegistry(prefix, entityName);
 
-    private static RecordType EmptyPlatform(string name)
+    private static PlatformType EmptyPlatform(string name)
         => new(name, Array.Empty<RecordField>(),
             new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase),
             HasUnknownFields: true);
 
-    // ───────────── Справочник ─────────────
+    // ───────────── специализация из справочника (platform-types.json) ─────────────
 
-    private static RecordType BuildCatalogManager(string entityName)
-    {
-        var refSelf = new NamedType($"СправочникСсылка.{entityName}");
-        var objSelf = new NamedType($"СправочникОбъект.{entityName}");
-        var selSelf = new NamedType($"СправочникВыборка.{entityName}");
-        var refOrUndef = Union2(refSelf, Type.Undefined);
-
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
+    /// <summary>Базовый тип → плейсхолдер сущности из platform-types.json.</summary>
+    private static readonly Dictionary<string, string> EntityPlaceholders =
+        new(StringComparer.OrdinalIgnoreCase)
         {
-            ["НайтиПоКоду"] = Fn(new[] { Type.String }, refOrUndef),
-            ["НайтиПоНаименованию"] = Fn(new[] { Type.String, Type.Boolean }, refOrUndef),
-            ["НайтиПоРеквизиту"] = Fn(new Type[] { Type.String, Type.Unknown }, refOrUndef),
-            ["СоздатьЭлемент"] = Fn(Array.Empty<Type>(), objSelf),
-            ["СоздатьГруппу"] = Fn(Array.Empty<Type>(), objSelf),
-            ["Выбрать"] = Fn(Array.Empty<Type>(), selSelf),
-            ["ПустаяСсылка"] = Fn(Array.Empty<Type>(), refSelf),
-            ["ПолучитьСсылку"] = Fn(new[] { Type.Unknown }, refSelf),
+            ["СправочникМенеджер"] = "<Имя справочника>",
+            ["СправочникСсылка"] = "<Имя справочника>",
+            ["СправочникОбъект"] = "<Имя справочника>",
+            ["СправочникВыборка"] = "<Имя справочника>",
+            ["ДокументМенеджер"] = "<Имя документа>",
+            ["ДокументСсылка"] = "<Имя документа>",
+            ["ДокументОбъект"] = "<Имя документа>",
+            ["ДокументВыборка"] = "<Имя документа>",
+            ["ПеречислениеМенеджер"] = "<Имя перечисления>",
+            ["ПеречислениеСсылка"] = "<Имя перечисления>",
         };
 
-        return new RecordType($"СправочникМенеджер.{entityName}",
-            Array.Empty<RecordField>(), methods, HasUnknownFields: true);
+    /// <summary>
+    /// Методы, возвращающие в 1С «пустую ссылку» (а не Неопределено) —
+    /// в системе типов это <c>T | Неопределено</c>.
+    /// </summary>
+    private static readonly HashSet<string> NullableReturnMethods =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "НайтиПоКоду", "НайтиПоНаименованию", "НайтиПоРеквизиту", "НайтиПоНомеру",
+            "ПолучитьОбъект",
+        };
+
+    /// <summary>Специализирует generic-тип справочника (<c>СправочникСсылка</c>) под сущность <c>X</c>.</summary>
+    private static PlatformType BuildFromRegistry(string baseTypeName, string entityName)
+    {
+        var fullName = $"{baseTypeName}.{entityName}";
+        if (!EntityPlaceholders.TryGetValue(baseTypeName, out var placeholder)
+            || !PlatformTypeRegistry.TryGet(baseTypeName, out var info))
+            return EmptyPlatform(fullName);
+
+        var fields = SpecializeProperties(info, entityName, placeholder);
+        var methods = SpecializeMethods(info, entityName, placeholder);
+        return new PlatformType(fullName, fields, methods, HasUnknownFields: true);
     }
 
-    private static RecordType BuildCatalogRef(string entityName)
+    private static List<RecordField> SpecializeProperties(
+        PlatformTypeInfo info, string entityName, string placeholder)
     {
-        var refSelf = new NamedType($"СправочникСсылка.{entityName}");
-        var objSelf = new NamedType($"СправочникОбъект.{entityName}");
-
-        var fields = new[]
+        var prefix = placeholder + ".";
+        var fields = new List<RecordField>();
+        foreach (var (key, typeName) in info.Properties)
         {
-            new RecordField("Наименование", Type.String),
-            new RecordField("Код", Type.String),
-            new RecordField("Родитель", Union2(refSelf, Type.Undefined)),
-            new RecordField("Владелец", Union2(Type.Unknown, Type.Undefined)),
-            new RecordField("ЭтоГруппа", Type.Boolean),
-            new RecordField("ПометкаУдаления", Type.Boolean),
-            new RecordField("Ссылка", refSelf),
-            new RecordField("Представление", Type.String),
-            new RecordField("УникальныйИдентификатор", Type.String),
-        };
-
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["ПолучитьОбъект"] = Fn(Array.Empty<Type>(),
-                Union2(objSelf, Type.Undefined)),
-            ["Пустая"] = Fn(Array.Empty<Type>(), Type.Boolean),
-        };
-
-        return new RecordType($"СправочникСсылка.{entityName}",
-            fields, methods, HasUnknownFields: true);
+            if (!key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var fieldName = key[prefix.Length..];
+            // Wildcard-ключи (<Имя реквизита>, <Имя табличной части>, ...) — пропускаем.
+            if (fieldName.Length == 0 || fieldName.Contains('<')) continue;
+            fields.Add(new RecordField(
+                fieldName,
+                ResolveSpecializedType(SpecializeTypeName(typeName, entityName, placeholder))));
+        }
+        return fields;
     }
 
-    private static RecordType BuildCatalogObject(string entityName)
+    private static Dictionary<string, FunctionType> SpecializeMethods(
+        PlatformTypeInfo info, string entityName, string placeholder)
     {
-        var refSelf = new NamedType($"СправочникСсылка.{entityName}");
-        var objSelf = new NamedType($"СправочникОбъект.{entityName}");
-
-        var fields = new[]
+        var prefix = placeholder + ".";
+        var result = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (fullMethodName, method) in info.Methods)
         {
-            new RecordField("Наименование", Type.String),
-            new RecordField("Код", Type.String),
-            new RecordField("Родитель", Union2(refSelf, Type.Undefined)),
-            new RecordField("ЭтоГруппа", Type.Boolean),
-            new RecordField("ПометкаУдаления", Type.Boolean),
-            new RecordField("Ссылка", refSelf),
-        };
+            if (!fullMethodName.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var shortName = fullMethodName[prefix.Length..];
+            if (shortName.Length == 0 || shortName.Contains('<')) continue;
 
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Записать"] = Fn(new[] { Type.Unknown }, Type.Boolean),
-            ["Удалить"] = Fn(Array.Empty<Type>(), Type.Boolean),
-            ["Прочитать"] = Fn(Array.Empty<Type>(), Type.Boolean),
-            ["Скопировать"] = Fn(Array.Empty<Type>(), objSelf),
-        };
+            var ps = method.Params
+                .Select(p => ResolveSpecializedType(
+                    SpecializeTypeName(p.TypeName, entityName, placeholder)))
+                .ToArray();
+            var retName = SpecializeTypeName(method.ReturnTypeName, entityName, placeholder);
+            if (NullableReturnMethods.Contains(shortName) && !retName.Contains('|'))
+                retName += " | Неопределено";
 
-        return new RecordType($"СправочникОбъект.{entityName}",
-            fields, methods, HasUnknownFields: true);
+            result[shortName] = new FunctionType(ps, ResolveSpecializedType(retName));
+        }
+        return result;
     }
 
-    private static RecordType BuildCatalogSelection(string entityName)
+    /// <summary>
+    /// Заменяет плейсхолдер сущности на конкретное имя. Строки типов в справочнике
+    /// HTML-экранированы (<c>&amp;lt;Имя справочника&amp;gt;</c>), плюс встречается
+    /// квирка «СправочникСсылка.» (хвостовая точка — пустая сущность).
+    /// </summary>
+    private static string SpecializeTypeName(string typeName, string entityName, string placeholder)
     {
-        var refSelf = new NamedType($"СправочникСсылка.{entityName}");
-
-        var fields = new[]
-        {
-            new RecordField("Наименование", Type.String),
-            new RecordField("Код", Type.String),
-            new RecordField("Родитель", Union2(refSelf, Type.Undefined)),
-            new RecordField("ЭтоГруппа", Type.Boolean),
-            new RecordField("ПометкаУдаления", Type.Boolean),
-            new RecordField("Ссылка", refSelf),
-        };
-
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Следующий"] = Fn(Array.Empty<Type>(), Type.Boolean),
-        };
-
-        return new RecordType($"СправочникВыборка.{entityName}",
-            fields, methods, HasUnknownFields: true);
+        var s = UnescapeHtml(typeName).Replace(placeholder, entityName);
+        if (s.EndsWith(".", StringComparison.Ordinal))
+            s += entityName;
+        return s;
     }
 
-    // ───────────── Документ ─────────────
+    private static string UnescapeHtml(string s)
+        => s.Replace("&lt;", "<").Replace("&gt;", ">").Replace("&amp;", "&").Replace("&quot;", "\"");
 
-    private static RecordType BuildDocumentManager(string entityName)
+    /// <summary>
+    /// Резолвит специализированное имя типа. Self-refs (<c>СправочникСсылка.X</c>)
+    /// → <see cref="NamedType"/> (лениво, без рекурсии в кэш фабрики); примитивы и
+    /// union — через <see cref="TypeConversion.FromName"/>.
+    /// </summary>
+    private static Type ResolveSpecializedType(string specializedTypeName)
     {
-        var refSelf = new NamedType($"ДокументСсылка.{entityName}");
-        var objSelf = new NamedType($"ДокументОбъект.{entityName}");
-        var selSelf = new NamedType($"ДокументВыборка.{entityName}");
-        var refOrUndef = Union2(refSelf, Type.Undefined);
-
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
+        if (specializedTypeName.Contains('|'))
         {
-            ["НайтиПоНомеру"] = Fn(new[] { Type.String, Type.Date }, refOrUndef),
-            ["СоздатьДокумент"] = Fn(Array.Empty<Type>(), objSelf),
-            ["Выбрать"] = Fn(new Type[] { Type.Date, Type.Date, Type.Unknown }, selSelf),
-            ["ПустаяСсылка"] = Fn(Array.Empty<Type>(), refSelf),
-        };
+            var parts = specializedTypeName.Split('|')
+                .Select(p => p.Trim())
+                .Where(p => p.Length > 0)
+                .Select(ResolveSpecializedType)
+                .ToArray();
+            return parts.Length == 0 ? Type.Unknown : UnionType.Normalize(parts);
+        }
 
-        return new RecordType($"ДокументМенеджер.{entityName}",
-            Array.Empty<RecordField>(), methods, HasUnknownFields: true);
-    }
+        var dot = specializedTypeName.IndexOf('.');
+        if (dot > 0 && IsPlatformPrefix(specializedTypeName[..dot]))
+            return new NamedType(specializedTypeName);
 
-    private static RecordType BuildDocumentRef(string entityName)
-    {
-        var refSelf = new NamedType($"ДокументСсылка.{entityName}");
-        var objSelf = new NamedType($"ДокументОбъект.{entityName}");
-
-        var fields = new[]
-        {
-            new RecordField("Дата", Type.Date),
-            new RecordField("Номер", Type.String),
-            new RecordField("Проведен", Type.Boolean),
-            new RecordField("ПометкаУдаления", Type.Boolean),
-            new RecordField("Ссылка", refSelf),
-            new RecordField("Представление", Type.String),
-        };
-
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["ПолучитьОбъект"] = Fn(Array.Empty<Type>(),
-                Union2(objSelf, Type.Undefined)),
-        };
-
-        return new RecordType($"ДокументСсылка.{entityName}",
-            fields, methods, HasUnknownFields: true);
-    }
-
-    private static RecordType BuildDocumentObject(string entityName)
-    {
-        var refSelf = new NamedType($"ДокументСсылка.{entityName}");
-
-        var fields = new[]
-        {
-            new RecordField("Дата", Type.Date),
-            new RecordField("Номер", Type.String),
-            new RecordField("Проведен", Type.Boolean),
-            new RecordField("ПометкаУдаления", Type.Boolean),
-            new RecordField("Ссылка", refSelf),
-        };
-
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Записать"] = Fn(new[] { Type.Unknown }, Type.Boolean),
-            ["Провести"] = Fn(Array.Empty<Type>(), Type.Boolean),
-            ["Распровести"] = Fn(Array.Empty<Type>(), Type.Unknown),
-            ["Удалить"] = Fn(Array.Empty<Type>(), Type.Boolean),
-        };
-
-        return new RecordType($"ДокументОбъект.{entityName}",
-            fields, methods, HasUnknownFields: true);
-    }
-
-    private static RecordType BuildDocumentSelection(string entityName)
-    {
-        var refSelf = new NamedType($"ДокументСсылка.{entityName}");
-
-        var fields = new[]
-        {
-            new RecordField("Дата", Type.Date),
-            new RecordField("Номер", Type.String),
-            new RecordField("Проведен", Type.Boolean),
-            new RecordField("ПометкаУдаления", Type.Boolean),
-            new RecordField("Ссылка", refSelf),
-        };
-
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Следующий"] = Fn(Array.Empty<Type>(), Type.Boolean),
-        };
-
-        return new RecordType($"ДокументВыборка.{entityName}",
-            fields, methods, HasUnknownFields: true);
-    }
-
-    // ───────────── Перечисление ─────────────
-
-    private static RecordType BuildEnumManager(string entityName)
-    {
-        var refSelf = new NamedType($"ПеречислениеСсылка.{entityName}");
-
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["ПустаяСсылка"] = Fn(Array.Empty<Type>(), refSelf),
-        };
-
-        // Значения (Перечисления.X.Значение1) — metadata, P2-12.
-        // ПустаяСсылка — стандартный метод, работает без metadata.
-        return new RecordType($"ПеречислениеМенеджер.{entityName}",
-            Array.Empty<RecordField>(), methods, HasUnknownFields: true);
-    }
-
-    private static RecordType BuildEnumRef(string entityName)
-    {
-        var refSelf = new NamedType($"ПеречислениеСсылка.{entityName}");
-
-        var fields = new[]
-        {
-            new RecordField("Ссылка", refSelf),
-            new RecordField("Представление", Type.String),
-        };
-
-        return new RecordType($"ПеречислениеСсылка.{entityName}",
-            fields, new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase),
-            HasUnknownFields: true);
+        return TypeConversion.FromName(specializedTypeName);
     }
 
     // ───────────── helpers ─────────────
 
-    private static RecordType BuildTabularSection(
+    private static PlatformType BuildTabularSection(
     string prefix, string entityName, string tsName)
     {
-        // Стандартные методы табличной части. Колонки (Fields) — из metadata
-        // (P2-12b, MetadataIndex.Enrich); без metadata — wildcard.
+        // Стандартные методы табличной части — из справочника (platform-overrides.json).
+        // Колонки (Fields) — из metadata (P2-12b, MetadataIndex.Enrich); без metadata — wildcard.
         var entityKind = prefix == "ДокументТабличнаяЧасть" ? "Документ" : "Справочник";
         var rowType = new NamedType($"{entityKind}ТабличнаяЧастьСтрока.{entityName}.{tsName}");
-        var self = new NamedType($"{prefix}.{entityName}.{tsName}");
 
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Добавить"] = Fn(Array.Empty<Type>(), rowType),
-            ["Очистить"] = Fn(Array.Empty<Type>(), Type.Undefined),
-            ["Количество"] = Fn(Array.Empty<Type>(), Type.Number),
-            ["Выгрузить"] = Fn(Array.Empty<Type>(), Type.Array(rowType)),
-            ["Найти"] = Fn(new[] { Type.Unknown, Type.Unknown }, rowType),
-            ["НайтиСтроки"] = Fn(new[] { Type.Unknown }, Type.Array(rowType)),
-        };
+        var methods = TabularSectionSpec.GetMethods(rowType);
 
-        return new RecordType($"{prefix}.{entityName}.{tsName}",
+        return new PlatformType($"{prefix}.{entityName}.{tsName}",
             Array.Empty<RecordField>(), methods, HasUnknownFields: true);
     }
 
-    /// <summary>
-    /// P2-12c: менеджер регистра — копия методов из общего
-    /// "РегистрСведенийМенеджер" / "РегистрНакопленияМенеджер" (из
-    /// platform-types.json) + entity-specific СоздатьНаборЗаписей / СоздатьКлючЗаписи.
-    ///
-    /// Return-типы создателей — NamedType, разворачивается через
-    /// MetadataIndex.Enrich (в SemanticAnalyzer.EnrichWithMetadata stub).
-    /// </summary>
-    private static RecordType BuildRegisterManager(
-        string prefix, string entityName, string regKind)
-    {
-        var fullName = $"{prefix}.{entityName}";
-
-        // Хардкод стандартных методов менеджера регистра. Копирование из
-        // PlatformTypeRegistry.TryGet невозможно: BuildRegisterManager
-        // вызывается из TypeConversion.FromName внутри PlatformTypeRegistry.Load()
-        // → _types ещё не инициализирован → TypeInitializationException.
-        //
-        // Generic-класс "РегистрСведенийМенеджер" (без .X) по-прежнему доступен
-        // через PlatformTypeRegistry — если пользователь напишет
-        // `X: РегистрСведенийМенеджер`, получит правильный тип.
-        var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Выбрать"] = new FunctionType(new[] { Type.Unknown }, Type.Unknown),
-            ["Записать"] = new FunctionType(new[] { Type.Unknown }, Type.Undefined),
-            ["ЗаписатьНабор"] = new FunctionType(new[] { Type.Unknown }, Type.Undefined),
-            ["Удалить"] = new FunctionType(new[] { Type.Unknown }, Type.Undefined),
-            ["МенеджерЗаписи"] = new FunctionType(Array.Empty<Type>(), Type.Unknown),
-            ["ПрочитатьЗапись"] = new FunctionType(
-                new[] { Type.Unknown, Type.Unknown }, Type.Boolean),
-            ["ЗаписатьЗапись"] = new FunctionType(
-                new[] { Type.Unknown, Type.Unknown }, Type.Undefined),
-        };
-        var fields = new List<RecordField>();
-
-        // Entity-specific создатели.
-        methods["СоздатьНаборЗаписей"] = new FunctionType(
-            Array.Empty<Type>(),
-            new NamedType($"{regKind}НаборЗаписей.{entityName}"));
-        methods["СоздатьКлючЗаписи"] = new FunctionType(
-            Array.Empty<Type>(),
-            new NamedType($"{regKind}КлючЗаписи.{entityName}"));
-
-        return new RecordType(fullName, fields, methods, HasUnknownFields: true);
-    }
-
-    private static FunctionType Fn(IReadOnlyList<Type> ps, Type ret) => new(ps, ret);
-
-    private static Type Union2(Type a, Type b) => new UnionType(new[] { a, b });
 }

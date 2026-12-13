@@ -1,6 +1,8 @@
 ﻿using OmniSharp.Extensions.LanguageServer.Protocol;
 using OmniSharp.Extensions.LanguageServer.Protocol.Models;
 using TypedBsl.LanguageServer;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer.Tests;
 
@@ -21,12 +23,13 @@ public sealed class LspTestHarness
     public Uri Uri { get; } = new("file:///test.tbsl");
 
     public LspTestHarness(
-        Func<string, IReadOnlyCollection<string>?>? knownPlatformNames = null)
+        Func<string, IReadOnlyCollection<string>?>? knownPlatformNames = null,
+        KnownPlatformNames? knownNames = null)
     {
         Store = new DocumentStore();
         Cache = new AnalysisCache(knownPlatformNames);
         Loader = new ProjectLoader();
-        KnownNames = new KnownPlatformNames();
+        KnownNames = knownNames ?? new KnownPlatformNames();
     }
 
     public DocumentUri DocumentUri => DocumentUri.From(Uri);

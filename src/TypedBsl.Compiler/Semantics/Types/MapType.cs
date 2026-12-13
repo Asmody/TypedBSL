@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Semantics;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Types;
 
 /// <summary>
 /// Тип <c>Соответствие&lt;K, V&gt;</c>: словарь с ключами типа <c>K</c>

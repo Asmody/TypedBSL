@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Ast;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Ast;
 
 /// <summary>
 /// <c>Выбор X Когда 0 => "a" Когда Ok => X.Value Иначе => "b" КонецВыбора</c>.

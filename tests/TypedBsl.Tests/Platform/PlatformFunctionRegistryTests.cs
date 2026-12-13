@@ -1,4 +1,7 @@
 ﻿using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Platform;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class PlatformFunctionRegistryTests
 {
@@ -14,8 +17,8 @@ public class PlatformFunctionRegistryTests
     {
         Assert.True(PlatformFunctionRegistry.TryGet("СтрДлина", out var pf));
         Assert.Single(pf.Type.Parameters);
-        Assert.Equal(TypedBsl.Compiler.Semantics.Type.String, pf.Type.Parameters[0]);
-        Assert.Equal(TypedBsl.Compiler.Semantics.Type.Number, pf.Type.Return);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.String, pf.Type.Parameters[0]);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.Number, pf.Type.Return);
         Assert.False(pf.Variadic);
     }
 
@@ -24,7 +27,7 @@ public class PlatformFunctionRegistryTests
     {
         Assert.True(PlatformFunctionRegistry.TryGet("ТекущаяДата", out var pf));
         Assert.Empty(pf.Type.Parameters);
-        Assert.Equal(TypedBsl.Compiler.Semantics.Type.Date, pf.Type.Return);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.Date, pf.Type.Return);
     }
 
     [Fact]
@@ -33,7 +36,7 @@ public class PlatformFunctionRegistryTests
         Assert.True(PlatformFunctionRegistry.TryGet("Макс", out var pf));
         Assert.True(pf.Variadic);
         Assert.Single(pf.Type.Parameters);
-        Assert.Equal(TypedBsl.Compiler.Semantics.Type.Number, pf.Type.Parameters[0]);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.Number, pf.Type.Parameters[0]);
     }
 
     [Fact]

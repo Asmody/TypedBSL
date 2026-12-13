@@ -1,27 +1,28 @@
 ﻿using SharpCompress.Common;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using TypedBsl.Compiler.Semantics;
-
-namespace TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Platform;
 
 /// <summary>
 /// Информация о платформенном типе 1С (version 2): методы и свойства.
 /// Методы хранят <see cref="PlatformMethod"/> (Type + Params + Signature) — для LSP.
-/// <see cref="PlatformType.Methods"/> — словарь по имени, для type-checker и completion.
+/// <see cref="PlatformTypeInfo.Methods"/> — словарь по имени, для type-checker и completion.
 /// </summary>
-public sealed record PlatformType(
+public sealed record PlatformTypeInfo(
     string Name,
     string? NameEn,
     string Kind,
     IReadOnlyDictionary<string, PlatformMethod> Methods,
-    IReadOnlyDictionary<string, Type> Properties);
+    /// <summary>Сырые имена типов из JSON (с плейсхолдерами <c>&lt;Имя справочника&gt;</c>).
+    /// Резолвятся в <see cref="Type"/> по месту использования.</summary>
+    IReadOnlyDictionary<string, string> Properties);
 
 public static class PlatformTypeRegistry
 {
-    private static readonly Dictionary<string, PlatformType> _types = Load();
+    private static readonly Dictionary<string, PlatformTypeInfo> _types = Load();
 
-    public static bool TryGet(string name, out PlatformType type)
+    public static bool TryGet(string name, out PlatformTypeInfo type)
     {
         if (_types.TryGetValue(name, out var t))
         {
@@ -34,7 +35,7 @@ public static class PlatformTypeRegistry
 
     // ───────────── loading ─────────────
 
-    private static Dictionary<string, PlatformType> Load()
+    private static Dictionary<string, PlatformTypeInfo> Load()
     {
         var assembly = typeof(PlatformTypeRegistry).Assembly;
         using var stream = OpenResource(assembly)
@@ -46,7 +47,7 @@ public static class PlatformTypeRegistry
             ?? throw new InvalidOperationException(
                 "Failed to parse platform-types.json.");
 
-        var result = new Dictionary<string, PlatformType>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, PlatformTypeInfo>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in data.Types)
         {
             var methods = new Dictionary<string, PlatformMethod>(StringComparer.OrdinalIgnoreCase);
@@ -60,11 +61,11 @@ public static class PlatformTypeRegistry
                     m.Name, m.NameEn, fnType, ps, m.Return, returnType, sig);
             }
 
-            var props = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+            var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var kv in entry.Properties)
-                props[kv.Key] = TypeConversion.FromName(kv.Value);
+                props[kv.Key] = kv.Value;
 
-            result[entry.Name] = new PlatformType(
+            result[entry.Name] = new PlatformTypeInfo(
                 entry.Name, entry.NameEn, entry.Kind ?? "class", methods, props);
         }
 
@@ -112,7 +113,7 @@ public static class PlatformTypeRegistry
     }
 
 
-    private static void ApplyOverrides(Dictionary<string, PlatformType> result)
+    private static void ApplyOverrides(Dictionary<string, PlatformTypeInfo> result)
     {
         var assembly = typeof(PlatformTypeRegistry).Assembly;
         using var stream = assembly.GetManifestResourceStream(

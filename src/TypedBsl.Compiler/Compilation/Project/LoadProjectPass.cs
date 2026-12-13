@@ -1,5 +1,6 @@
 ﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Project;
 
@@ -87,7 +88,7 @@ public sealed class LoadProjectPass : IProjectPass
             ModuleKind kind;
             if (entry.Kind is not null)
             {
-                if (!TryParseKind(entry.Kind, out kind))
+                if (!ModuleKindExtensions.TryParse(entry.Kind, out kind))
                 {
                     diagnostics.Add(Error(
                         $"Unknown module kind '{entry.Kind}' in manifest for '{entry.File}'."));
@@ -119,16 +120,6 @@ public sealed class LoadProjectPass : IProjectPass
 
         return new ProjectPassResult(diagnostics);
     }
-
-    private static bool TryParseKind(string s, out ModuleKind kind) =>
-        (kind = s.ToLowerInvariant() switch
-        {
-            "server" or "form" => ModuleKind.Server,
-            "client" => ModuleKind.Client,
-            "server-common" => ModuleKind.ServerCommon,
-            "client-common" => ModuleKind.ClientCommon,
-            _ => (ModuleKind)(-1),
-        }) is not (ModuleKind)(-1);
 
     private static Diagnostic Error(string message)
         => new(SourceSpan.None, message, DiagnosticSeverity.Error);

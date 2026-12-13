@@ -1,0 +1,762 @@
+﻿using System.Text;
+using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Codegen;
+using TypedBsl.Compiler.Compilation.Project;
+using TypedBsl.Compiler.Semantics.Platform;
+using TypedBsl.Compiler.Semantics.Query;
+using static TypedBsl.Compiler.Semantics.Types.TypeCompat;
+
+namespace TypedBsl.Compiler.Semantics.Analysis;
+
+public sealed partial class SemanticAnalyzer
+{
+    private readonly List<Diagnostic> _diagnostics = new();
+    // Тип каждого AST-узла, вычисленный во время Analyze. Используется
+    // для hover/completion в LSP (P5-10: заменяет re-run TypeOf с null
+    // expected, который давал (?) => ? для лямбд и Unknown для param'ов).
+    private readonly Dictionary<SourceSpan, Type> _typeTable = new();
+
+    // P5-23: (Span, Scope) для каждого stmt/block, заполняется в CheckBlock/CheckStmt.
+    // Заменяет WalkToPosition + AccumulateImplicitDecls. Сортируется в конце Analyze;
+    // GetScopeAtPosition = binary search + backward scan (O(log N + D), D — глубина).
+    private readonly List<(SourceSpan Span, Scope Scope)> _scopeList = new();
+    private (SourceSpan Span, Scope Scope)[]? _scopeListSorted;
+        
+    private readonly bool _strict;
+    private readonly ProjectContext? _projectContext;
+    private readonly string? _currentDispatcherModuleName;
+    private string? _currentModuleName;
+
+    private readonly List<RecordMethodCallInfo> _recordMethodCalls = new();
+
+    /// <summary>Вызовы методов record'ов, зарегистрированные при анализе.</summary>
+    public IReadOnlyList<RecordMethodCallInfo> RecordMethodCalls => _recordMethodCalls;
+    private readonly CrossModuleRecordUsage _crossModuleRecords = new();
+
+    public CrossModuleRecordUsage CrossModuleRecords => _crossModuleRecords;
+
+    private Scope _moduleScope = new();
+
+    private static readonly HashSet<string> StructPlatformMethods = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Вставить", "Удалить", "Свойство", "Получить", "Количество",
+        "Ключи", "Значения", "Очистить",
+    };
+
+    public SemanticAnalyzer(
+        bool strict = false,
+        ProjectContext? projectContext = null,
+        string? currentDispatcherModuleName = null)
+    {
+        _strict = strict;
+        _projectContext = projectContext;
+        _currentDispatcherModuleName = currentDispatcherModuleName;
+    }
+
+    public IReadOnlyList<Diagnostic> Analyze(ModuleAst module)
+    {
+        _diagnostics.Clear();
+        _typeTable.Clear();
+        _scopeList.Clear();
+        _scopeListSorted = null;
+        _recordMethodCalls.Clear();
+        _crossModuleRecords.NewExprQualifiedNames.Clear();
+        _crossModuleRecords.EtoTipZnchIdentifiers.Clear();
+        _currentModuleName = module.ModuleName;
+        _moduleScope = new Scope();
+        CollectModuleDeclarations(module);
+        foreach (var f in module.Declarations) CheckFunction(f);
+        CheckBlock(module.TopLevelStatements, _moduleScope, Type.Undefined);
+        SortScopeList();
+        return _diagnostics.ToArray();
+    }
+
+    private void SortScopeList()
+    {
+        if (_scopeList.Count == 0)
+        {
+            _scopeListSorted = Array.Empty<(SourceSpan, Scope)>();
+            return;
+        }
+        var arr = _scopeList.ToArray();
+        Array.Sort(arr, (a, b) =>
+        {
+            var c = a.Span.Line.CompareTo(b.Span.Line);
+            if (c != 0) return c;
+            c = a.Span.Column.CompareTo(b.Span.Column);
+            if (c != 0) return c;
+            // При равных start — по возрастанию depth (moduleScope depth 0
+            // раньше, funcScope/narrow depth 1+ позже). Backward scan в
+            // FindScopeByPosition от `last` встретит более глубокий первым.
+            // Пример: TopLevelBlock.Span == FuncDecl.Span == [1:0..4:12].
+            return ScopeDepth(a.Scope).CompareTo(ScopeDepth(b.Scope));
+        });
+        _scopeListSorted = arr;
+    }
+
+    private static int ScopeDepth(Scope s)
+    {
+        int d = 0;
+        var p = s.Parent;
+        while (p is not null) { d++; p = p.Parent; }
+        return d;
+    }
+
+    // ───────────── Collection pass ─────────────
+
+    private static readonly HashSet<string> ReservedFunctionNames
+        = new(StringComparer.OrdinalIgnoreCase) { GeneratedNames.Invoke };
+
+    private static readonly Dictionary<string, Type> EmptyNarrowings
+        = new(StringComparer.OrdinalIgnoreCase);
+
+    private void CollectModuleDeclarations(ModuleAst module)
+    {
+        // ─── Records ───
+
+        var recordMap = new Dictionary<string, RecordType>(StringComparer.OrdinalIgnoreCase);
+
+        // Фаза A: только поля
+        foreach (var r in module.RecordsOrEmpty)
+        {
+            var fields = new List<RecordField>();
+            var seenFieldNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in r.Fields)
+            {
+                if (f.Type is null)
+                {
+                    Error(f.Span,
+                        $"Field '{f.Name}' in Record '{r.Name}' must have an explicit type.");
+                    continue;
+                }
+                if (f.DefaultValue is not null)
+                    Error(f.Span,
+                        "Default values in Record fields are not supported yet.");
+                if (!seenFieldNames.Add(f.Name))
+                {
+                    Error(f.Span, $"Duplicate field '{f.Name}' in Record '{r.Name}'.");
+                    continue;
+                }
+                var t = ResolveTypeRefWithRecords(f.Type, _moduleScope, null, recordMap);
+                fields.Add(new RecordField(f.Name, t));
+            }
+            var rtName = string.IsNullOrEmpty(_currentModuleName)
+                ? r.Name
+                : $"{_currentModuleName}.{r.Name}";
+            recordMap[r.Name] = new RecordType(rtName, fields, null);
+        }
+
+        // Фаза B: методы
+        foreach (var r in module.RecordsOrEmpty)
+        {
+            if (r.Methods is null) continue;
+            var existing = recordMap[r.Name];
+            var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+            var methodParamNames = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var m in r.Methods)
+            {
+                if (m.GenericParamsOrEmpty.Count > 0)
+                {
+                    Error(m.Span,
+                        $"Generic methods in Records are not supported yet ('{m.Name}').");
+                    continue;
+                }
+                if (existing.Fields.Any(f =>
+                        f.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Error(m.Span,
+                        $"Record '{r.Name}': name '{m.Name}' is used both as field and method.");
+                    continue;
+                }
+                if (methods.ContainsKey(m.Name))
+                {
+                    Error(m.Span,
+                        $"Duplicate method '{m.Name}' in Record '{r.Name}'.");
+                    continue;
+                }
+                methods[m.Name] = BuildMethodType(m, recordMap);
+                methodParamNames[m.Name] = m.Params.Select(p => p.Name).ToArray();
+            }
+            recordMap[r.Name] = existing with { Methods = methods, MethodParamNames = methodParamNames };
+        }
+
+        // Фаза B.2: fixpoint для self-recursive return types.
+        //
+        // В фазе B `A.WithRaise(): A` резолвится в RecordType(A, fields, methods),
+        // где `methods` — ПОСТРОЕННЫЕ в этой же фазе для A. Но на момент построения
+        // `BuildMethodType` видит `recordMap` только с текущими (частично построенными)
+        // методами. Например, для A.WithRaise возврат указывает на M0 = A с
+        // методами из фазы B, но сам M0 ссылается на PhaseA-A (без методов).
+        //
+        // Каждая итерация пересобирает методы с текущим recordMap:
+        //   M0.WithRaise.Return = PhaseA-A (no methods)
+        //   M1.WithRaise.Return = M0          (M0 has methods)
+        //   M2.WithRaise.Return = M1          (M1 has methods)
+        //   ...
+        // Для цепочки `A.M().M().Value()` на глубине D нужно M_D. `records.Count + 1`
+        // итераций покрывают любую конечную цепочку взаимной рекурсии между
+        // Records (каждая итерация добавляет 1 уровень).
+        var maxIterations = module.RecordsOrEmpty.Count + 1;
+        for (var iter = 0; iter < maxIterations; iter++)
+        {
+            foreach (var r in module.RecordsOrEmpty)
+            {
+                if (r.Methods is null) continue;
+                var existing = recordMap[r.Name];
+                var methods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase);
+                var methodParamNames = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var m in r.Methods)
+                {
+                    // Только методы, прошедшие валидацию в фазе B
+                    if (existing.Methods?.ContainsKey(m.Name) != true) continue;
+                    methods[m.Name] = BuildMethodType(m, recordMap);
+                    methodParamNames[m.Name] = m.Params.Select(p => p.Name).ToArray();
+                }
+                recordMap[r.Name] = existing with { Methods = methods, MethodParamNames = methodParamNames };
+            }
+        }
+
+        // Фаза C: регистрация record'ов в scope
+        foreach (var r in module.RecordsOrEmpty)
+        {
+            if (!_moduleScope.TryDeclare(r.Name, recordMap[r.Name], SymbolKind.Record))
+                Error(r.Span, $"Duplicate Record '{r.Name}'");
+        }
+
+        // ─── Module variables ───
+        foreach (var v in module.Variables)
+        {
+            var t = ResolveTypeRef(v.Type, _moduleScope);
+            if (!_moduleScope.TryDeclare(v.Name, t, SymbolKind.Variable))
+                Error(v.Span, $"Duplicate module variable '{v.Name}'");
+        }
+
+        // ─── Functions ───
+        foreach (var f in module.Declarations)
+        {
+            if (ReservedFunctionNames.Contains(f.Name))
+            {
+                Error(f.Span, $"Function name '{f.Name}' is reserved by the compiler.");
+                continue;
+            }
+
+            var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
+            var typeVarBounds = ResolveGenericBounds(f);
+
+            var paramTypes = f.Params
+                .Select(p => ResolveTypeRef(p.Type, _moduleScope, typeVars, typeVarBounds))
+                .ToArray();
+            var returnType = f.IsFunction
+                ? ResolveTypeRef(f.ReturnType, _moduleScope, typeVars, typeVarBounds)
+                : Type.Undefined;
+            var ft = new FunctionType(paramTypes, returnType);
+            if (!_moduleScope.TryDeclare(f.Name, ft, SymbolKind.Function))
+                Error(f.Span, $"Duplicate function '{f.Name}'");
+        }
+    }
+
+    // ───────────── Check pass ─────────────
+
+    private void CheckFunction(FuncDeclAst f)
+    {
+        var scope = BuildFunctionScope(f, emitDiagnostics: true);
+        _scopeList.Add((f.Span, scope));
+        var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
+        var typeVarBounds = ResolveGenericBounds(f);
+
+        var returnType = f.IsFunction
+            ? ResolveTypeRef(f.ReturnType, _moduleScope, typeVars, typeVarBounds)
+            : Type.Undefined;
+
+        CheckBlock(f.Body, scope, returnType);
+    }
+
+    /// <summary>
+    /// Строит локальный scope функции: parent — <see cref="_moduleScope"/>,
+    /// внутри — params и locals. Используется в <see cref="CheckFunction"/>
+    /// (с диагностиками на дубликаты) и в <see cref="GetScopeAtPosition"/>
+    /// (без диагностик — LSP не должен генерировать ошибки из collect-фазы).
+    /// </summary>
+    private Scope BuildFunctionScope(FuncDeclAst f, bool emitDiagnostics = false)
+    {
+        var scope = new Scope(_moduleScope);
+        var typeVars = new HashSet<string>(f.GenericParamsOrEmpty, StringComparer.Ordinal);
+        var typeVarBounds = ResolveGenericBounds(f);
+
+        foreach (var p in f.Params)
+        {
+            var t = ResolveTypeRef(p.Type, _moduleScope, typeVars, typeVarBounds);
+            scope.TryDeclare(p.Name, t, SymbolKind.Parameter);
+            _typeTable[p.Span] = t;
+        }
+        foreach (var v in f.LocalVars)
+        {
+            var t = ResolveTypeRef(v.Type, _moduleScope, typeVars, typeVarBounds);
+            if (!scope.TryDeclare(v.Name, t, SymbolKind.Variable) && emitDiagnostics)
+                Error(v.Span, $"Duplicate local variable '{v.Name}'");
+        }
+        return scope;
+    }
+
+    /// <summary>
+    /// Scope в точке (line, col). P5-23: O(log N + D) через _scopeListSorted
+    /// (N = statements, D = глубина вложенности). Заполняется в CheckBlock/CheckStmt
+    /// во время Analyze — narrowing уже применён к scope'у веток.
+    ///
+    /// Требует <see cref="Analyze"/>. Позиция вне statement (module-vars,
+    /// declarations) → <see cref="_moduleScope"/>. Позиция вне module → null.
+    /// </summary>
+    public Scope? GetScopeAtPosition(ModuleAst module, int line, int col)
+    {
+        var found = FindScopeByPosition(line, col);
+        if (found is not null) return found;
+
+        if (AstQuery.SpanContains(module.Span, line, col))
+            return _moduleScope;
+
+        return null;
+    }
+
+    private Scope? FindScopeByPosition(int line, int col)
+    {
+        var arr = _scopeListSorted;
+        if (arr is null || arr.Length == 0) return null;
+
+        // Binary search: последний индекс с StartLine <= line.
+        int lo = 0, hi = arr.Length - 1, last = -1;
+        while (lo <= hi)
+        {
+            var mid = (lo + hi) / 2;
+            if (arr[mid].Span.Line <= line) { last = mid; lo = mid + 1; }
+            else hi = mid - 1;
+        }
+        if (last < 0) return null;
+
+        // Pass 1: точное попадание (SpanContains, end-exclusive).
+        for (int i = last; i >= 0; i--)
+        {
+            var (span, scope) = arr[i];
+            if (AstQuery.SpanContains(span, line, col))
+                return scope;
+        }
+
+        // Pass 2: cursor в trailing whitespace / на границе span (EndColumn
+        // exclusive) — ищем innermost по line-range. Например, `Возврат `
+        // + пробел: Return span `[3:4..3:11]`, cursor `(3, 12)` не входит,
+        // но line-range 3..3 содержит. Возвращаем scope enclosing блока.
+        for (int i = last; i >= 0; i--)
+        {
+            var (span, scope) = arr[i];
+            if (span.Line <= line && line <= span.EndLine)
+                return scope;
+        }
+
+        return null;
+    }
+
+    private void CheckBlock(BlockStmtAst block, Scope scope, Type returnType)
+    {
+        _scopeList.Add((block.Span, scope));
+        foreach (var stmt in block.Statements) CheckStmt(stmt, scope, returnType);
+    }
+
+    private void CheckStmt(StmtAst stmt, Scope scope, Type returnType)
+    {
+        _scopeList.Add((stmt.Span, scope));
+        switch (stmt)
+        {
+            case VarDeclStmtAst:
+                break;
+            case AssignmentStmtAst a:
+                CheckAssignment(a, scope);
+                break;
+            case CallStmtAst c:
+                TypeOf(c.Call, scope);
+                break;
+            case IfStmtAst i:
+                {
+                    TypeOf(i.Condition, scope);
+
+                    // Narrowing для цепочки Если/ИначеЕсли/Иначе:
+                    //   then-ветка      → X = guardType
+                    //   else/elseIf     → X ∈ complement (накапливается)
+                    //   elseIf-then     → X = guardType (на фоне предыдущих негативов)
+                    var narrowings = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+
+                    var thenGuard = MatchTypeGuard(i.Condition, scope);
+                    var thenScope = new NarrowScope(scope);
+                    ApplyNarrowings(scope, thenScope, narrowings);
+                    ApplyGuard(thenScope, thenGuard, narrowings, scope);
+                    CheckBlock(i.ThenBody, thenScope, returnType);
+                    AccumulateNegative(narrowings, thenGuard, scope);
+
+                    foreach (var (cond, body) in i.ElseIfs)
+                    {
+                        var elseIfScope = new NarrowScope(scope);
+                        ApplyNarrowings(scope, elseIfScope, narrowings);
+                        TypeOf(cond, elseIfScope);
+
+                        var elseIfGuard = MatchTypeGuard(cond, elseIfScope);
+                        ApplyGuard(elseIfScope, elseIfGuard, narrowings, scope);
+                        CheckBlock(body, elseIfScope, returnType);
+                        AccumulateNegative(narrowings, elseIfGuard, scope);
+                    }
+
+                    if (i.ElseBody is not null)
+                    {
+                        var elseScope = new NarrowScope(scope);
+                        ApplyNarrowings(scope, elseScope, narrowings);
+                        CheckBlock(i.ElseBody, elseScope, returnType);
+                    }
+                    break;
+                }
+            case WhileStmtAst w:
+                {
+                    TypeOf(w.Condition, scope);
+                    var whileGuard = MatchTypeGuard(w.Condition, scope);
+                    var whileScope = new NarrowScope(scope);
+                    // Narrowing в теле цикла. После цикла — не сужаем
+                    // (тело могло не выполниться ни разу, или условие стало false).
+                    ApplyGuard(whileScope, whileGuard,
+                        narrowings: EmptyNarrowings, scope);
+                    CheckBlock(w.Body, whileScope, returnType);
+                    break;
+                }
+            case ForStmtAst fs:
+                TypeOf(fs.From, scope);
+                TypeOf(fs.To, scope);
+                CheckBlock(fs.Body, scope, returnType);
+                break;
+            case ForEachStmtAst fe:
+                {
+                    // Переменная цикла — shadowing через NarrowScope:
+                    //   • внутри тела X = элемент коллекции (ElementTypeOf)
+                    //   • снаружи цикла — как было (function-scoped семантика 1С
+                    //     для *новых* переменных через NarrowScope.TryDeclare → parent;
+                    //     для X — shadowing, отличается от 1С, см. limitations.md)
+                    var inType = TypeOf(fe.In, scope);
+                    var elemType = ElementTypeOf(inType);
+                    var iterScope = new NarrowScope(scope);
+                    iterScope.Shadow(fe.Variable, elemType, SymbolKind.Variable);
+                    CheckBlock(fe.Body, iterScope, returnType);
+                    break;
+                }
+            case TryStmtAst t:
+                CheckBlock(t.TryBody, scope, returnType);
+                CheckBlock(t.ExceptBody, scope, returnType);
+                break;
+            case ReturnStmtAst r:
+                CheckReturn(r, scope, returnType);
+                break;
+            case RaiseStmtAst ra:
+                if (ra.Value is not null) TypeOf(ra.Value, scope);
+                break;
+            case ExecuteStmtAst ex:
+                TypeOf(ex.Arg, scope);
+                break;
+            case AddHandlerStmtAst ah:
+                TypeOf(ah.Event, scope);
+                TypeOf(ah.Handler, scope);
+                break;
+            case RemoveHandlerStmtAst rh:
+                TypeOf(rh.Event, scope);
+                TypeOf(rh.Handler, scope);
+                break;
+            case WaitStmtAst ws:
+                TypeOf(ws.Operand, scope);
+                break;
+            case LabelStmtAst lbl:
+                if (lbl.Inner is not null) CheckStmt(lbl.Inner, scope, returnType);
+                break;
+            case ContinueStmtAst:
+            case BreakStmtAst:
+            case GotoStmtAst:
+            case RegionStmtAst:
+            case EndRegionStmtAst:
+                break;
+        }
+    }
+
+    // ───────────── Assignment ─────────────
+
+    private void CheckAssignment(AssignmentStmtAst a, Scope scope)
+    {
+        // X.f = v — поле структуры
+        if (a.Target is MemberAccessExprAst memberTarget)
+        {
+            CheckFieldAssignment(memberTarget, a.Value, scope);
+            return;
+        }
+
+        var valueType = TypeOf(a.Value, scope);
+        var targetSymbol = a.Target is IdentifierExprAst idTarget
+            ? scope.Lookup(idTarget.Name) : null;
+
+        if (a.Target is IdentifierExprAst id && targetSymbol is null)
+        {
+            scope.TryDeclare(id.Name, valueType, SymbolKind.Variable);
+            _typeTable[id.Span] = valueType;  // hover на `Запрос` в `Запрос = Новый Запрос`
+            return;
+        }
+
+        var targetType = targetSymbol?.Type ?? TypeOf(a.Target, scope);
+        if (IsCompatible(targetType, valueType)) return;
+
+        var message = $"Cannot assign '{valueType}' to '{targetType}'";
+        if (_strict) Error(a.Value.Span, message);
+        else Warn(a.Value.Span, message + " (non-strict: use --strict to fail on this)");
+    }
+
+    private void CheckFieldAssignment(MemberAccessExprAst target, ExprAst value, Scope scope)
+    {
+        var objType = TypeOf(target.Target, scope);
+        var valueType = TypeOf(value, scope);
+
+        // Record: nominal-поля
+        if (objType is RecordType rt)
+        {
+            var field = rt.GetField(target.Member);
+            if (field is not null)
+            {
+                if (!TypeCompat.IsCompatible(field.Type, valueType))
+                    TypeErrorOrWarn(value.Span,
+                        $"Нельзя присвоить '{valueType}' в поле '{target.Member}' " +
+                        $"типа '{field.Type}'");
+                return;
+            }
+
+            var msg = $"Record '{rt.Name}' не имеет поля '{target.Member}'.";
+            if (_strict) Error(target.Span, msg);
+            else Warn(target.Span, msg + " (non-strict: use --strict to fail on this)");
+            return;
+        }
+
+        // PlatformType: стандартные поля и пользовательские реквизиты.
+        if (objType is PlatformType pt)
+        {
+            var field = pt.GetField(target.Member);
+            if (field is not null)
+            {
+                if (!TypeCompat.IsCompatible(field.Type, valueType))
+                    TypeErrorOrWarn(value.Span,
+                        $"Нельзя присвоить '{valueType}' в поле '{target.Member}' " +
+                        $"типа '{field.Type}'");
+                return;
+            }
+
+            if (pt.HasUnknownFields) return;   // пользовательский реквизит
+
+            var msg = $"Платформенный тип '{pt.Name}' не имеет поля '{target.Member}'.";
+            if (_strict) Error(target.Span, msg);
+            else Warn(target.Span, msg + " (non-strict: use --strict to fail on this)");
+            return;
+        }
+
+        // StructType: как было
+        if (objType is not StructType st)
+            return;
+
+        if (st.Fields.TryGetValue(target.Member, out var fieldType))
+        {
+            if (!TypeCompat.IsCompatible(fieldType, valueType))
+                TypeErrorOrWarn(value.Span,
+                    $"Нельзя присвоить '{valueType}' в поле '{target.Member}' " +
+                    $"типа '{fieldType}'");
+            return;
+        }
+
+        if (st.HasUnknownFields) return;
+
+        var structMsg = $"Структура не имеет поля '{target.Member}'. " +
+                        "Для добавления полей объявите переменную как 'Перем X: Структура'.";
+        if (_strict) Error(target.Span, structMsg);
+        else Warn(target.Span, structMsg + " (non-strict: use --strict to fail on this)");
+    }
+
+    private void CheckReturn(ReturnStmtAst r, Scope scope, Type returnType)
+    {
+        if (returnType == Type.Undefined)
+        {
+            if (r.Value is not null) TypeOf(r.Value, scope);
+            return;
+        }
+        if (r.Value is null)
+        {
+            if (!IsCompatible(returnType, Type.Undefined))
+                Error(r.Span, $"Return without value, expected '{returnType}'");
+            return;
+        }
+        var actual = TypeOf(r.Value, scope, returnType);
+        if (!IsCompatible(returnType, actual))
+            TypeErrorOrWarn(r.Value.Span,
+                $"Return type mismatch: expected '{returnType}', got '{actual}'");
+    }
+
+    /// <summary>
+    /// Резолвинг TypeRef с учётом текущего scope (records) и generic-параметров.
+    /// Отличие от <see cref="TypeConversion.FromRef"/>: record-типы в аннотациях
+    /// (<c>Перем P: Point</c>, <c>Функция F(A: Point)</c>) разрешаются в
+    /// <see cref="RecordType"/> через scope, а не в <see cref="NamedType"/>.
+    ///
+    /// Вложенные record в generic-параметрах (например, <c>Массив&lt;Point&gt;</c>)
+    /// пока не разрешаются — это ограничение этапа 1, задокументировано в бэклоге.
+    /// </summary>
+    private Type ResolveTypeRef(
+        TypeRef? tref,
+        Scope scope,
+        IReadOnlySet<string>? typeVars = null,
+        IReadOnlyDictionary<string, Type>? typeVarBounds = null)
+    {
+        if (tref is UnionTypeRef union)
+            return UnionType.Normalize(
+                union.Alternatives
+                    .Select(a => ResolveTypeRef(a, scope, typeVars, typeVarBounds))
+                    .ToArray());
+
+        if (tref is NamedTypeRef badq
+            && badq.Name.Parts.Count > 1
+            && (badq.Name.Parts[0] == "Неопределено" || badq.Name.Parts[0] == "Null"))
+        {
+            var msg = $"'{badq.Name.Parts[0]}' не может быть квалифицированным именем типа";
+            // Дедуп: params резолвятся дважды (CollectModuleDeclarations +
+            // CheckFunction), плюс рекурсия из UnionTypeRef — без проверки
+            // одна ошибка в аннотации даёт 2+ диагностики подряд.
+            if (!_diagnostics.Any(d => d.Span == badq.Span && d.Message == msg))
+                TypeErrorOrWarn(badq.Span, msg);
+            return Type.Unknown;
+        }
+
+        if (tref is NamedTypeRef named)
+        {
+            var name = named.Name.ToString();
+            if (typeVars is not null && typeVars.Contains(name))
+            {
+                var bound = typeVarBounds is not null && typeVarBounds.TryGetValue(name, out var b)
+                    ? b
+                    : null;
+                return new TypeVarType(name, bound);
+            }
+
+            // Параметризованный Массив<Inner>
+            if (name.Equals("Массив", StringComparison.OrdinalIgnoreCase)
+                && named.TypeArgsOrEmpty.Count == 1)
+            {
+                var inner = ResolveTypeRef(named.TypeArgsOrEmpty[0], scope, typeVars, typeVarBounds);
+                return new ArrayType(inner);
+            }
+
+            // Параметризованный Соответствие<K, V>
+            if (name.Equals("Соответствие", StringComparison.OrdinalIgnoreCase)
+                && named.TypeArgsOrEmpty.Count == 2)
+            {
+                var k = ResolveTypeRef(named.TypeArgsOrEmpty[0], scope, typeVars, typeVarBounds);
+                var v = ResolveTypeRef(named.TypeArgsOrEmpty[1], scope, typeVars, typeVarBounds);
+                return new MapType(k, v);
+            }
+
+            // P1-5: квалифицированное имя A.Point → cross-module RecordType.
+            // Без этого "A.Point" уходит в scope.Lookup (unqualified) → null,
+            // затем ResolveUnqualified → null, затем NamedType("A.Point").
+            if (named.Name.Parts.Count >= 2 && _projectContext?.Symbols is not null)
+            {
+                var mod = named.Name.Parts[0];
+                var recName = string.Join(".", named.Name.Parts.Skip(1));
+                if (_projectContext.Symbols.ResolveQualified(mod, recName) is RecordType qrt)
+                    return qrt;
+            }
+
+            var sym = scope.Lookup(name);
+            if (sym is not null && sym.Kind == SymbolKind.Record)
+                return sym.Type;
+
+            // Cross-module Record через импорты
+            if (_projectContext?.Symbols is not null && _currentModuleName is not null)
+            {
+                var resolution = _projectContext.Symbols.ResolveUnqualified(
+                    _currentModuleName, GetCurrentUsings(), name);
+                if (resolution is NameResolution.Resolved resolved
+                    && resolved.Type is RecordType rt)
+                    return rt;
+            }
+        }
+        var result = typeVars is not null
+            ? TypeConversion.FromRefWithTypeVars(tref, typeVars, typeVarBounds)
+            : TypeConversion.FromRef(tref);
+        result = EnrichWithMetadata(result);
+        return CheckResolvedType(tref, result);
+    }
+
+    /// <summary>
+    /// Резолвит bounds generic-параметров функции в словарь имя → Type.
+    /// Bound резолвится БЕЗ typeVars: в MVP bound не может ссылаться на другой
+    /// typeVar (<c>&lt;T: U&gt;</c> — не поддерживается).
+    ///
+    /// Возвращает <c>null</c>, если bounds нет — чтобы не выделять пустой словарь.
+    /// </summary>
+    private Dictionary<string, Type>? ResolveGenericBounds(FuncDeclAst f)
+    {
+        if (f.GenericParamBoundsOrEmpty.Count == 0) return null;
+        var result = new Dictionary<string, Type>(StringComparer.Ordinal);
+        foreach (var (name, boundRef) in f.GenericParamBoundsOrEmpty)
+        {
+            // Bound резолвится в _moduleScope без typeVars.
+            // Например, <T: Число> → Type.Number; <T: Point> → RecordType(Point).
+            result[name] = ResolveTypeRef(boundRef, _moduleScope, typeVars: null);
+        }
+        return result;
+    }
+
+    private Type ResolveTypeRefWithRecords(
+        TypeRef? tref,
+        Scope scope,
+        IReadOnlySet<string>? typeVars,
+        IReadOnlyDictionary<string, RecordType> records)
+    {
+        if (tref is UnionTypeRef union)
+            return UnionType.Normalize(
+                union.Alternatives
+                    .Select(a => ResolveTypeRefWithRecords(a, scope, typeVars, records))
+                    .ToArray());
+
+        if (tref is NamedTypeRef named)
+        {
+            var name = named.Name.ToString();
+            if (typeVars is not null && typeVars.Contains(name))
+                return new TypeVarType(name);
+
+            if (name.Equals("Массив", StringComparison.OrdinalIgnoreCase)
+                && named.TypeArgsOrEmpty.Count == 1)
+            {
+                var inner = ResolveTypeRefWithRecords(
+                    named.TypeArgsOrEmpty[0], scope, typeVars, records);
+                return new ArrayType(inner);
+            }
+
+            if (name.Equals("Соответствие", StringComparison.OrdinalIgnoreCase)
+                && named.TypeArgsOrEmpty.Count == 2)
+            {
+                var k = ResolveTypeRefWithRecords(
+                    named.TypeArgsOrEmpty[0], scope, typeVars, records);
+                var v = ResolveTypeRefWithRecords(
+                    named.TypeArgsOrEmpty[1], scope, typeVars, records);
+                return new MapType(k, v);
+            }
+
+            if (records.TryGetValue(name, out var rt))
+                return rt;
+        }
+        return ResolveTypeRef(tref, scope, typeVars);
+    }
+
+    private FunctionType BuildMethodType(
+        FuncDeclAst method,
+        IReadOnlyDictionary<string, RecordType> recordMap)
+    {
+        var paramTypes = method.Params
+            .Select(p => ResolveTypeRefWithRecords(p.Type, _moduleScope, null, recordMap))
+            .ToArray();
+        var returnType = ResolveTypeRefWithRecords(method.ReturnType, _moduleScope, null, recordMap);
+        return new FunctionType(paramTypes, returnType);
+    }
+}

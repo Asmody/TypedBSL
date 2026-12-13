@@ -1,4 +1,5 @@
-namespace TypedBsl.Compiler.Semantics;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Types;
 
 /// <summary>
 /// Параметр generic-типа: <c>T</c> в <c>Функция Map&lt;T, R&gt;()</c> или

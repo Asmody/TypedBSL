@@ -2,6 +2,8 @@
 using TypedBsl.Compiler.Compilation.Project;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class ProjectLoadTests
 {
@@ -247,10 +249,10 @@ public class ProjectLoadTests
         new BuildProjectSymbolsPass().Run(ctx);
 
         var t = ctx.Symbols!.ResolveQualified("A", "Удвоить");
-        var ft = Assert.IsType<TypedBsl.Compiler.Semantics.FunctionType>(t);
+        var ft = Assert.IsType<TypedBsl.Compiler.Semantics.Types.FunctionType>(t);
         Assert.Single(ft.Parameters);
-        Assert.Equal(TypedBsl.Compiler.Semantics.Type.Number, ft.Parameters[0]);
-        Assert.Equal(TypedBsl.Compiler.Semantics.Type.Number, ft.Return);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.Number, ft.Parameters[0]);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.Number, ft.Return);
     }
 
     [Fact]

@@ -1,4 +1,6 @@
 ﻿using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer.Tests;
 
@@ -109,11 +111,11 @@ public class HoverTests
     {
         var h = new LspTestHarness();
         h.Open("""
-        Record Employee(Age: Число) Экспорт {
+        Record Employee(Age: Число) Экспорт
             Функция IsAdult(): Булево
                 Возврат this.Age >= 18;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция F(People: Массив<Employee>): Массив<Employee>
             Возврат People.Фильтр(e => e.IsAdult());

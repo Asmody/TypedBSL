@@ -5,6 +5,8 @@ using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Project;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 var parsed = ArgumentParser.Parse(args);
 
@@ -68,10 +70,10 @@ if (parsed.ProjectPath is not null)
     Directory.CreateDirectory(parsed.OutputDir);
 
     var runtimeModules = result.Modules
-        .Where(m => m.Name.StartsWith("__typedbsl_runtime_", StringComparison.Ordinal))
+        .Where(m => m.Name.StartsWith(GeneratedNames.RuntimeModulePrefix, StringComparison.Ordinal))
         .ToList();
     var userModules = result.Modules
-        .Where(m => !m.Name.StartsWith("__typedbsl_runtime_", StringComparison.Ordinal))
+        .Where(m => !m.Name.StartsWith(GeneratedNames.RuntimeModulePrefix, StringComparison.Ordinal))
         .ToList();
 
     foreach (var m in runtimeModules)
@@ -96,7 +98,7 @@ if (parsed.ProjectPath is not null)
         Console.Error.WriteLine("Deploy reminder:");
         foreach (var rt in runtimeModules)
         {
-            var flags = rt.Name == "__typedbsl_runtime_server"
+            var flags = rt.Name == GeneratedNames.ServerRuntimeModuleName
                 ? "Сервер = Истина, ВнешнееСоединение = Истина"
                 : "Клиент (управляемое приложение) = Истина, ВнешнееСоединение = Истина";
             Console.Error.WriteLine(
@@ -217,7 +219,7 @@ static void PrintHelp()
     Console.WriteLine("  --out <path>          Single-file mode: write generated BSL to file");
     Console.WriteLine("  --out-dir <dir>       Project mode: output directory (required with --project)");
     Console.WriteLine("  --project <path>      Project mode: path to typedbsl.json");
-    Console.WriteLine("  --module-type <t>     server|client|server-common|client-common|form");
+    Console.WriteLine($"  --module-type <t>     {ModuleKindExtensions.ValidKindNames}");
     Console.WriteLine("                        (default: server). Single-file only.");
     Console.WriteLine("                        In project mode, kind comes from manifest/control comment.");
     Console.WriteLine("  --no-directives       Never emit &НаКлиенте/&НаСервере (single-file only)");

@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Semantics.Query;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Query;
 
 public sealed record SignatureParameterInfo(
     string Name,

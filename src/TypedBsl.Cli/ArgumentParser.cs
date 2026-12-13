@@ -1,5 +1,7 @@
 ﻿using System.Reflection;
 using TypedBsl.Compiler.Compilation;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Cli;
 
@@ -67,9 +69,9 @@ public static class ArgumentParser
                 case "--module-type":
                     if (!TryTakeValue(args, ref i, inlineValue, out var mType, out err))
                         return Fail(err);
-                    if (!TryParseModuleKind(mType, out moduleKind))
+                    if (!ModuleKindExtensions.TryParse(mType, out moduleKind))
                         return Fail($"Unknown --module-type '{mType}'. " +
-                                    "Expected: server|client|server-common|client-common|form.");
+                                    $"Expected: {ModuleKindExtensions.ValidKindNames}.");
                     break;
 
                 case "--tree":
@@ -174,16 +176,6 @@ public static class ArgumentParser
         error = "Missing value for flag";
         return false;
     }
-
-    private static bool TryParseModuleKind(string value, out ModuleKind kind) =>
-        (kind = value.ToLowerInvariant() switch
-        {
-            "server" or "form" => ModuleKind.Server,
-            "client" => ModuleKind.Client,
-            "server-common" => ModuleKind.ServerCommon,
-            "client-common" => ModuleKind.ClientCommon,
-            _ => (ModuleKind)(-1),
-        }) is not (ModuleKind)(-1);
 
     private static void RejectInlineValue(
         string? inlineValue, string flag, List<string> warnings)

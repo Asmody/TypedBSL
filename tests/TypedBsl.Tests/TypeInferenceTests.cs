@@ -1,6 +1,8 @@
-using TypedBsl.Compiler;
+﻿using TypedBsl.Compiler;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class TypeInferenceTests
 {

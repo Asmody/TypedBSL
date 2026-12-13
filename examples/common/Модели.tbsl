@@ -1,4 +1,4 @@
-// typedbsl --module-type=server-common --module-name=Модели
+﻿// typedbsl --module-type=server-common --module-name=Модели
 
 // Записи-модели предметной области. Используются во всех модулях проекта
 // через #Использовать "Модели".
@@ -6,7 +6,7 @@
 #Область Точки
 
 // Точка на плоскости.
-Record Point(X: Число, Y: Число) Экспорт {
+Record Point(X: Число, Y: Число) Экспорт
     // Сумма координат.
     Функция Sum(): Число
         Возврат this.X + this.Y;
@@ -16,14 +16,14 @@ Record Point(X: Число, Y: Число) Экспорт {
     Функция Scale(K: Число): Point
         Возврат Новый Point(this.X * K, this.Y * K);
     КонецФункции
-}
+КонецРекорда
 
 #КонецОбласти
 
 #Область Сотрудники
 
 // Сотрудник компании.
-Record Employee(Name: Строка, Age: Число, Dept: Строка, Salary: Число) Экспорт {
+Record Employee(Name: Строка, Age: Число, Dept: Строка, Salary: Число) Экспорт
     // Совершеннолетний?
     Функция IsAdult(): Булево
         Возврат this.Age >= 18;
@@ -39,6 +39,6 @@ Record Employee(Name: Строка, Age: Число, Dept: Строка, Salary:
     Функция Display(): Строка
         Возврат СтрШаблон("%1 (%2 лет, %3)", this.Name, this.Age, this.Dept);
     КонецФункции
-}
+КонецРекорда
 
 #КонецОбласти

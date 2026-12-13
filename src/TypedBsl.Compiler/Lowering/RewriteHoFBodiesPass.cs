@@ -2,6 +2,7 @@
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Passes;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Lowering;
 
@@ -33,7 +34,7 @@ public sealed class RewriteHoFBodiesPass : ILoweringPass
 /// </summary>
 internal sealed class HoFBodyRewriter
 {
-    private const string InvokeMethodName = "__typedbsl_invoke";
+    private const string InvokeMethodName = GeneratedNames.Invoke;
     private const int MaxInvokeArgs = 5;
 
     private readonly LambdaClassification _classification;

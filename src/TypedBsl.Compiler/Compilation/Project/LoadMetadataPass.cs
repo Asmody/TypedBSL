@@ -1,5 +1,6 @@
 ﻿using TypedBsl.Compiler.Semantics;
 using TypedBsl.Compiler.Semantics.Metadata;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Project;
 
@@ -9,7 +10,7 @@ namespace TypedBsl.Compiler.Compilation.Project;
 /// Documents/*.xml, Enums/*.xml.
 ///
 /// Не ошибка, если Configuration.xml нет (single-file / тестовый проект):
-/// Metadata = null, обогащение wildcard-RecordType не выполняется.
+/// Metadata = null, обогащение wildcard-PlatformType не выполняется.
 /// </summary>
 public sealed class LoadMetadataPass : IProjectPass
 {

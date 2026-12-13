@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Semantics.Query;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Query;
 
 /// <summary>Вид foldable-блока. Совпадает с LSP FoldingRangeKind по смыслу.</summary>
 public enum FoldKind { Region, Comment, Imports }

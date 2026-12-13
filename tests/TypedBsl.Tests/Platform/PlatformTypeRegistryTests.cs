@@ -1,4 +1,7 @@
 ﻿using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Platform;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class PlatformTypeRegistryTests
 {
@@ -17,13 +20,13 @@ public class PlatformTypeRegistryTests
 
         var count = array.Methods["Количество"];
         Assert.Empty(count.Type.Parameters);
-        Assert.Equal(TypedBsl.Compiler.Semantics.Type.Number, count.ReturnType);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.Number, count.ReturnType);
         Assert.Equal("Количество(): Число", count.Signature);
 
         var add = array.Methods["Добавить"];
         Assert.Single(add.Type.Parameters);
         Assert.IsType<UnknownType>(add.Type.Parameters[0]);   // "Любое" → Unknown
-        Assert.Equal(TypedBsl.Compiler.Semantics.Type.Undefined, add.ReturnType);
+        Assert.Equal(TypedBsl.Compiler.Semantics.Types.Type.Undefined, add.ReturnType);
         Assert.Single(add.Params);
         Assert.Equal("Значение", add.Params[0].Name);
         Assert.Equal("Добавить(Значение: Любое = Неопределено): Неопределено", add.Signature);

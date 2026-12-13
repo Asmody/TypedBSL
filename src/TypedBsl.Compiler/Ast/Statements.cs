@@ -1,3 +1,4 @@
+﻿using TypedBsl.Compiler.Semantics.Analysis;
 namespace TypedBsl.Compiler.Ast;
 
 public sealed record BlockStmtAst(SourceSpan Span, IReadOnlyList<StmtAst> Statements) : StmtAst(Span);

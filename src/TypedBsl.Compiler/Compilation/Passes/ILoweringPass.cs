@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Compilation.Passes;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Compilation.Passes;
 
 /// <summary>
 /// Маркер: pass выполняет lowering для codegen (деструктуризация литералов,

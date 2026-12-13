@@ -1,6 +1,7 @@
-using TypedBsl.Compiler.Ast;
+﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Lowering;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Passes;
 

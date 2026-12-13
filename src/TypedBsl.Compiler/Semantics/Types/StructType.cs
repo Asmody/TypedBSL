@@ -1,4 +1,5 @@
-namespace TypedBsl.Compiler.Semantics;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Types;
 
 /// <summary>
 /// Тип структуры с известными полями. Возникает при выводе из литерала

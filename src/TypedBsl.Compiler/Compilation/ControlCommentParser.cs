@@ -1,4 +1,5 @@
 ﻿using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation;
 
@@ -112,20 +113,10 @@ public static class ControlCommentParser
 
     private static ModuleKind? ParseKind(string value, List<string> warnings)
     {
-        switch (value.ToLowerInvariant())
-        {
-            case "server":
-            case "form":
-                return ModuleKind.Server;
-            case "client":
-                return ModuleKind.Client;
-            case "server-common":
-                return ModuleKind.ServerCommon;
-            case "client-common":
-                return ModuleKind.ClientCommon;
-            default:
-                warnings.Add($"Unknown --module-type '{value}'.");
-                return null;
-        }
+        if (ModuleKindExtensions.TryParse(value, out var kind))
+            return kind;
+
+        warnings.Add($"Unknown --module-type '{value}'.");
+        return null;
     }
 }

@@ -1,5 +1,7 @@
 ﻿using OmniSharp.Extensions.LanguageServer.Protocol.Models;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer.Tests;
 
@@ -66,7 +68,7 @@ public class FoldingTests
     {
         var h = new LspTestHarness();
         h.Open("""
-        Record Point(X: Число) Экспорт {
+        Record Point(X: Число) Экспорт
             Функция A(): Число
                 Возврат 1;
             КонецФункции
@@ -74,7 +76,7 @@ public class FoldingTests
             Функция B(): Число
                 Возврат 2;
             КонецФункции
-        }
+        КонецРекорда
         """);
         var folds = await h.FoldingAsync();
         Assert.NotNull(folds);

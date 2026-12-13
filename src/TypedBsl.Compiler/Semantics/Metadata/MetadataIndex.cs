@@ -1,4 +1,6 @@
 ﻿using System.Collections.Concurrent;
+using TypedBsl.Compiler.Semantics.Platform;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Semantics.Metadata;
 
@@ -30,15 +32,15 @@ public sealed record MetadataEntity(
 /// <summary>
 /// Индекс метаданных из Configuration.xml + Catalogs/*.xml + Documents/*.xml + Enums/*.xml.
 /// Хранит реквизиты и значения перечислений. Используется для обогащения
-/// wildcard-RecordType из <see cref="Platform.PlatformTypeFactory"/>.
+/// wildcard-PlatformType из <see cref="Platform.PlatformTypeFactory"/>.
 ///
-/// Без метаданных wildcard RecordType имеет HasUnknownFields: true (любое поле
+/// Без метаданных wildcard PlatformType имеет HasUnknownFields: true (любое поле
 /// разрешено). С метаданными — HasUnknownFields: false (typos дают Error).
 /// </summary>
 public sealed class MetadataIndex
 {
     private readonly Dictionary<string, MetadataEntity> _byKindName = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, RecordType> _enrichedCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, PlatformType> _enrichedCache = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyDictionary<string, MetadataEntity> Entities => _byKindName;
 
@@ -56,13 +58,13 @@ public sealed class MetadataIndex
             .ToList();
 
     /// <summary>
-    /// Обогащает wildcard-RecordType (СправочникСсылка.X и т.п.) реквизитами
+    /// Обогащает wildcard-PlatformType (СправочникСсылка.X и т.п.) реквизитами
     /// из метаданных. <c>null</c> — тип не платформенный или X не в метаданных.
     ///
-    /// <see cref="RecordType.HasUnknownFields"/> = false после обогащения
+    /// <see cref="PlatformType.HasUnknownFields"/> = false после обогащения
     /// (полный список реквизитов известен). Typos в именах полей → Error.
     /// </summary>
-    public RecordType? Enrich(string qualifiedName, RecordType wildcard)
+    public PlatformType? Enrich(string qualifiedName, PlatformType wildcard)
     {
         if (_enrichedCache.TryGetValue(qualifiedName, out var cached)) return cached;
 
@@ -134,7 +136,7 @@ public sealed class MetadataIndex
                 foreach (var (name, m) in baseType.Methods)
                     methods[name] = m.Type;
                 foreach (var (name, t) in baseType.Properties)
-                    fields.Add(new RecordField(name, t));
+                    fields.Add(new RecordField(name, TypeConversion.FromName(t)));
             }
 
             // Entity-specific создатели (возвращают NamedType, разворачиваются
@@ -146,7 +148,7 @@ public sealed class MetadataIndex
                 Array.Empty<Type>(),
                 new NamedType($"{regKind}КлючЗаписи.{entityName}"));
 
-            var regResult = new RecordType(
+            var regResult = new PlatformType(
                 $"{prefix}.{entityName}",
                 fields,
                 methods,
@@ -227,13 +229,11 @@ public sealed class MetadataIndex
             // TableType, что у Объекта. На клиенте — runtime error, но это
             // ограничение execution context, не типов.
             var refTypePrefix = kindForRef == "Document" ? "Документ" : "Справочник";
-            var refOwnerRef = new NamedType($"{refTypePrefix}Ссылка.{entityName}");
             foreach (var ts in refEntity.TabularSectionsOrEmpty)
             {
                 if (refMerged.Any(f => f.Name.Equals(ts.Name, StringComparison.OrdinalIgnoreCase)))
                     continue;
-                var tsType = BuildTabularSectionType(
-                    refTypePrefix, entityName, ts, refOwnerRef);
+                var tsType = BuildTabularSectionType(refTypePrefix, entityName, ts);
                 refMerged.Add(new RecordField(ts.Name, tsType));
             }
 
@@ -253,14 +253,13 @@ public sealed class MetadataIndex
         }
 
         // P2-12b: ТЧ как inline TableType в Fields объекта.
-        // RowType — стандартные НомерСтроки, Ссылка + колонки ТЧ.
+        // RowType — стандартное НомерСтроки + колонки ТЧ.
         var kindPrefix = kind == "Document" ? "Документ" : "Справочник";
-        var ownerRef = new NamedType($"{kindPrefix}Ссылка.{entityName}");
         foreach (var ts in entity.TabularSectionsOrEmpty)
         {
             if (merged.Any(f => f.Name.Equals(ts.Name, StringComparison.OrdinalIgnoreCase)))
                 continue;
-            var tsType = BuildTabularSectionType(kindPrefix, entityName, ts, ownerRef);
+            var tsType = BuildTabularSectionType(kindPrefix, entityName, ts);
             merged.Add(new RecordField(ts.Name, tsType));
         }
 
@@ -300,36 +299,25 @@ public sealed class MetadataIndex
     /// TableType.Name = "ДокументТабличнаяЧасть.X.TS".
     /// </summary>
     private static TableType BuildTabularSectionType(
-        string kindPrefix, string entityName, MetadataTabularSection ts, Type ownerRef)
+        string kindPrefix, string entityName, MetadataTabularSection ts)
     {
         var tsColumns = ts.Columns
             .Select(c => new RecordField(c.Name, c.Type))
             .ToList();
 
-        var rowFields = new List<RecordField>
-        {
-            new("НомерСтроки", Type.Number),
-            new("Ссылка", ownerRef),
-        };
+        // Стандартное поле строки (НомерСтроки) — из справочника ТЧ.
+        var rowFields = new List<RecordField>(
+            TabularSectionSpec.GetRowStandardFields());
         rowFields.AddRange(tsColumns);
 
-        var rowType = new RecordType(
+        var rowType = new PlatformType(
             $"{kindPrefix}ТабличнаяЧастьСтрока.{entityName}.{ts.Name}",
             rowFields,
             new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase),
             HasUnknownFields: false);
 
-        var tsMethods = new Dictionary<string, FunctionType>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Добавить"] = new FunctionType(Array.Empty<Type>(), rowType),
-            ["Очистить"] = new FunctionType(Array.Empty<Type>(), Type.Undefined),
-            ["Количество"] = new FunctionType(Array.Empty<Type>(), Type.Number),
-            ["Выгрузить"] = new FunctionType(Array.Empty<Type>(),
-                new ArrayType(rowType)),
-            ["Найти"] = new FunctionType(new[] { Type.Unknown, Type.Unknown }, rowType),
-            ["НайтиСтроки"] = new FunctionType(new[] { Type.Unknown },
-                new ArrayType(rowType)),
-        };
+        // Стандартные методы ТЧ (Добавить, Количество, ...) — из справочника ТЧ.
+        var tsMethods = TabularSectionSpec.GetMethods(rowType);
 
         return new TableType(
             $"{kindPrefix}ТабличнаяЧасть.{entityName}.{ts.Name}",

@@ -1,4 +1,5 @@
-namespace TypedBsl.Compiler.Semantics;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Semantics.Platform;
 
 /// <summary>
 /// Метод платформенного типа (<c>Массив.Добавить</c>). <see cref="Type"/> — для

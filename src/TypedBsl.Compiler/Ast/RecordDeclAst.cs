@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Ast;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Ast;
 
 /// <summary>
 /// Record с полями, опциональными методами и флагом <c>Экспорт</c>.

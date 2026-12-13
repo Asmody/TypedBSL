@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Ast;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Ast;
 
 /// <summary>
 /// Лямбда-выражение. Две формы:

@@ -1,5 +1,7 @@
 ﻿using TypedBsl.Compiler.Compilation;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class ProjectManifestTests
 {

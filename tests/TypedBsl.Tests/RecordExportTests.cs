@@ -4,6 +4,8 @@ using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class RecordExportTests
 {
@@ -48,11 +50,11 @@ public class RecordExportTests
     {
         var m = new AstBuilder().Build(
             new BslParserService().Parse("""
-            Record Point(X: Число) Экспорт {
+            Record Point(X: Число) Экспорт
                 Функция Get(): Число
                     Возврат this.X;
                 КонецФункции
-            }
+            КонецРекорда
             """).Tree);
         var rec = m.RecordsOrEmpty[0];
         Assert.True(rec.IsExport);
@@ -94,11 +96,11 @@ public class RecordExportTests
     public void Exported_Record_Methods_Inherit_Export()
     {
         var r = RunCode("""
-        Record Point(X: Число, Y: Число) Экспорт {
+        Record Point(X: Число, Y: Число) Экспорт
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
 
         Процедура Тест()
             P = Новый Point(1, 2);
@@ -113,11 +115,11 @@ public class RecordExportTests
     public void NonExported_Record_Methods_Have_No_Export()
     {
         var r = RunCode("""
-        Record Point(X: Число, Y: Число) {
+        Record Point(X: Число, Y: Число)
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
 
         Процедура Тест()
             P = Новый Point(1, 2);

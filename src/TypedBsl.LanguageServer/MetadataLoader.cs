@@ -1,5 +1,7 @@
 ﻿using System.Diagnostics;
 using System.Xml.Linq;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer;
 

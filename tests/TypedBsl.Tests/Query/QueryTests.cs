@@ -3,7 +3,9 @@ using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Semantics;
 using TypedBsl.Compiler.Semantics.Query;
 using Xunit;
-using Type = TypedBsl.Compiler.Semantics.Type;
+using Type = TypedBsl.Compiler.Semantics.Types.Type;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class QueryTests
 {
@@ -394,11 +396,11 @@ public class QueryTests
     public void Members_Of_Record_Includes_Fields_And_Methods()
     {
         var t = MakeRecord("""
-        Record Point(X: Число, Y: Число) Экспорт {
+        Record Point(X: Число, Y: Число) Экспорт
             Функция Length(): Число
                 Возврат 0;
             КонецФункции
-        }
+        КонецРекорда
         """);
         var members = TypeMembers.MembersOf(t).ToList();
         Assert.Contains(members, m => m.Name == "X" && m.Kind == MemberKind.Field);
@@ -533,11 +535,11 @@ public class QueryTests
     public void Type_At_Lambda_Parameter_Declaration()
     {
         var (ast, p) = MakeProviderWithAst("""
-        Record Employee(Age: Число) Экспорт {
+        Record Employee(Age: Число) Экспорт
             Функция IsAdult(): Булево
                 Возврат this.Age >= 18;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция F(People: Массив<Employee>): Массив<Employee>
             Возврат People.Фильтр(e => e.IsAdult());
@@ -555,11 +557,11 @@ public class QueryTests
     public void Type_At_Lambda_Body_Variable()
     {
         var (ast, p) = MakeProviderWithAst("""
-        Record Employee(Age: Число) Экспорт {
+        Record Employee(Age: Число) Экспорт
             Функция IsAdult(): Булево
                 Возврат this.Age >= 18;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция F(People: Массив<Employee>): Массив<Employee>
             Возврат People.Фильтр(e => e.IsAdult());
@@ -578,11 +580,11 @@ public class QueryTests
     public void Type_At_Lambda_Itself()
     {
         var (ast, p) = MakeProviderWithAst("""
-        Record Employee(Age: Число) Экспорт {
+        Record Employee(Age: Число) Экспорт
             Функция IsAdult(): Булево
                 Возврат this.Age >= 18;
             КонецФункции
-        }
+        КонецРекорда
 
         Функция F(People: Массив<Employee>): Массив<Employee>
             Возврат People.Фильтр(e => e.IsAdult());
@@ -738,7 +740,7 @@ public class QueryTests
     public void FoldingRecord_WithMethods()
     {
         var ast = Parse("""
-        Record Point(X: Число, Y: Число) Экспорт {
+        Record Point(X: Число, Y: Число) Экспорт
             Функция Length(): Число
                 Возврат 1;
             КонецФункции
@@ -746,7 +748,7 @@ public class QueryTests
             Функция Sum(): Число
                 Возврат this.X + this.Y;
             КонецФункции
-        }
+        КонецРекорда
         """);
         var ranges = FoldingRanges.Compute(ast);
         // Record целиком + 2 метода.

@@ -1,7 +1,8 @@
 ﻿using System.Text.Json;
 using System.Text.Json.Serialization;
+using TypedBsl.Compiler.Semantics.Analysis;
 
-namespace TypedBsl.Compiler.Semantics;
+namespace TypedBsl.Compiler.Semantics.Platform;
 
 /// <summary>
 /// Встроенная таблица сигнатур платформенных функций 1С (version 2).

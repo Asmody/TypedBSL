@@ -37,11 +37,11 @@ dotnet build -c Release
 
 ```bsl
 // Пример: работа с массивом чисел
-Record Point(X: Число, Y: Число) Экспорт {
+Record Point(X: Число, Y: Число) Экспорт
     Функция Length(): Число
         Возврат Sqrt(this.X * this.X + this.Y * this.Y);
     КонецФункции
-}
+КонецРекорда
 
 Функция ОбработатьЧисла(Numbers: Массив<Число>): Число
     Удвоенные: Массив<Число> = Numbers.Преобразовать(x => x * 2);
@@ -88,7 +88,7 @@ typedbsl example.tbsl --out example.bsl
 ### Records
 
 ```bsl
-Record Employee(Name: Строка, Age: Число) Экспорт {
+Record Employee(Name: Строка, Age: Число) Экспорт
     Функция IsAdult(): Булево
         Возврат this.Age >= 18;
     КонецФункции
@@ -96,7 +96,7 @@ Record Employee(Name: Строка, Age: Число) Экспорт {
     Функция WithAge(NewAge: Число): Employee
         Возврат Новый Employee(this.Name, NewAge);
     КонецФункции
-}
+КонецРекорда
 
 Процедура Тест()
     E = Новый Employee("Alice", 30);
@@ -114,11 +114,11 @@ Record Employee(Name: Строка, Age: Число) Экспорт {
 Record — полноценный тип. Используется везде, где в языке ожидается тип.
 
 ```bsl
-Record Point(X: Число, Y: Число) Экспорт {
+Record Point(X: Число, Y: Число) Экспорт
     Функция Length(): Число
         Возврат Sqrt(this.X * this.X + this.Y * this.Y);
     КонецФункции
-}
+КонецРекорда
 
 // Модульная переменная
 Перем Origin: Point;

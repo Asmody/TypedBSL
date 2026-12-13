@@ -4,6 +4,8 @@ using OmniSharp.Extensions.LanguageServer.Protocol.Models;
 using TypedBsl.Compiler.Semantics.Query;
 using LspFoldingRange = OmniSharp.Extensions.LanguageServer.Protocol.Models.FoldingRange;
 using LspFoldingRangeKind = OmniSharp.Extensions.LanguageServer.Protocol.Models.FoldingRangeKind;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.LanguageServer;
 

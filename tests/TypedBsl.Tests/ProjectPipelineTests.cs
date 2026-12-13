@@ -1,7 +1,10 @@
-﻿using TypedBsl.Compiler.Compilation;
+﻿using TypedBsl.Compiler;
+using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Project;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class ProjectPipelineTests
 {
@@ -236,7 +239,7 @@ public class ProjectPipelineTests
         Assert.False(result.HasErrors, string.Join("; ", result.Diagnostics));
 
         // Runtime-модуль сгенерирован и знает про B
-        var runtime = result.Modules.Single(m => m.Name == RuntimeModuleGenerator.ServerRuntimeName);
+        var runtime = result.Modules.Single(m => m.Name == GeneratedNames.ServerRuntimeModuleName);
         Assert.Contains("Функция __typedbsl_invoke", runtime.Code);
         Assert.Contains("\"B\"", runtime.Code);
         Assert.Contains("B.__typedbsl_lambda_B__0", runtime.Code);
@@ -278,7 +281,7 @@ public class ProjectPipelineTests
         Assert.False(result.HasErrors, string.Join("; ", result.Diagnostics));
 
         var runtimes = result.Modules
-            .Where(m => m.Name == RuntimeModuleGenerator.ServerRuntimeName)
+            .Where(m => m.Name == GeneratedNames.ServerRuntimeModuleName)
             .ToList();
         Assert.Single(runtimes);
         var rt = runtimes[0];
@@ -309,9 +312,9 @@ public class ProjectPipelineTests
 
         // Runtime-модулей нет (форма — локальный диспетчер)
         Assert.DoesNotContain(result.Modules,
-            m => m.Name == RuntimeModuleGenerator.ServerRuntimeName);
+            m => m.Name == GeneratedNames.ServerRuntimeModuleName);
         Assert.DoesNotContain(result.Modules,
-            m => m.Name == RuntimeModuleGenerator.ClientRuntimeName);
+            m => m.Name == GeneratedNames.ClientRuntimeModuleName);
 
         // В модуле формы — локальный диспетчер
         var form = result.Modules.Single(m => m.Name == "ФормаЗаказа");

@@ -1,5 +1,6 @@
 ﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Semantics;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Project;
 
@@ -18,8 +19,8 @@ public sealed class ValidateImportsPass : IProjectPass
         // Reserved runtime module names — валидируются ValidateRuntimePass
         // (там warning, а не error), поэтому здесь пропускаем.
         static bool IsReservedRuntime(string name)
-            => name.Equals(RuntimeModuleGenerator.ServerRuntimeName, StringComparison.OrdinalIgnoreCase)
-            || name.Equals(RuntimeModuleGenerator.ClientRuntimeName, StringComparison.OrdinalIgnoreCase);
+            => name.Equals(GeneratedNames.ServerRuntimeModuleName, StringComparison.OrdinalIgnoreCase)
+            || name.Equals(GeneratedNames.ClientRuntimeModuleName, StringComparison.OrdinalIgnoreCase);
 
         foreach (var m in context.Modules)
         {

@@ -4,6 +4,8 @@ using TypedBsl.Compiler.Codegen;
 using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class RecordTests
 {
@@ -47,6 +49,40 @@ public class RecordTests
             new BslParserService().Parse("Record Empty();").Tree);
         Assert.Single(m.RecordsOrEmpty);
         Assert.Empty(m.RecordsOrEmpty[0].Fields);
+    }
+
+    [Fact]
+    public void Record_With_EndRecord_Keyword_Parses()
+    {
+        var m = new AstBuilder().Build(
+            new BslParserService().Parse("""
+            Record Point(X: Число, Y: Число)
+                Функция Sum(): Число
+                    Возврат this.X + this.Y;
+                КонецФункции
+            EndRecord
+            """).Tree);
+        Assert.Single(m.RecordsOrEmpty);
+        Assert.Equal("Point", m.RecordsOrEmpty[0].Name);
+        Assert.NotNull(m.RecordsOrEmpty[0].Methods);
+        Assert.Single(m.RecordsOrEmpty[0].Methods!);
+    }
+
+    [Fact]
+    public void Record_With_Рекорд_КонецРекорда_Parses()
+    {
+        var m = new AstBuilder().Build(
+            new BslParserService().Parse("""
+            Рекорд Point(X: Число, Y: Число)
+                Функция Sum(): Число
+                    Возврат this.X + this.Y;
+                КонецФункции
+            КонецРекорда
+            """).Tree);
+        Assert.Single(m.RecordsOrEmpty);
+        Assert.Equal("Point", m.RecordsOrEmpty[0].Name);
+        Assert.NotNull(m.RecordsOrEmpty[0].Methods);
+        Assert.Single(m.RecordsOrEmpty[0].Methods!);
     }
 
     // ───────────── Codegen ─────────────

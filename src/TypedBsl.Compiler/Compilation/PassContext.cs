@@ -1,11 +1,12 @@
-using TypedBsl.Compiler.Ast;
+﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Compilation.Project;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation;
 
 public sealed class PassContext
 {
-    private readonly Dictionary<Type, object?> _slots = new();
+    private readonly Dictionary<System.Type, object?> _slots = new();
 
     public bool IsStrict { get; }
 

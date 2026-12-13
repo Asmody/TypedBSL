@@ -1,6 +1,7 @@
-using TypedBsl.Compiler.Semantics.Platform;
+﻿using TypedBsl.Compiler.Semantics.Platform;
+using TypedBsl.Compiler.Semantics.Analysis;
 
-namespace TypedBsl.Compiler.Semantics;
+namespace TypedBsl.Compiler.Semantics.Types;
 
 /// <summary>
 /// Проверка совместимости типов. Правило: <see cref="TypeVarType"/> совместим
@@ -100,6 +101,21 @@ public static class TypeCompat
             foreach (var f in rt.Fields)
             {
                 var vf = rv.GetField(f.Name);
+                if (vf is null) return false;
+                if (!IsCompatible(f.Type, vf.Type)) return false;
+            }
+            return true;
+        }
+
+        // PlatformType — номинальный по имени; поля (стандартные + реквизиты)
+        // проверяются, если известны у обеих сторон.
+        if (target is PlatformType tpt && value is PlatformType vpt)
+        {
+            if (!tpt.Name.Equals(vpt.Name, StringComparison.OrdinalIgnoreCase))
+                return false;
+            foreach (var f in tpt.Fields)
+            {
+                var vf = vpt.GetField(f.Name);
                 if (vf is null) return false;
                 if (!IsCompatible(f.Type, vf.Type)) return false;
             }

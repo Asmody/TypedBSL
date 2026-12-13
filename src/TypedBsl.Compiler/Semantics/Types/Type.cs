@@ -1,7 +1,8 @@
-using TypedBsl.Compiler.Ast;
+﻿using TypedBsl.Compiler.Ast;
 using TypedBsl.Compiler.Semantics.Platform;
+using TypedBsl.Compiler.Semantics.Analysis;
 
-namespace TypedBsl.Compiler.Semantics;
+namespace TypedBsl.Compiler.Semantics.Types;
 
 public abstract record Type
 {
@@ -127,10 +128,19 @@ public static class TypeConversion
 
     private static Type MapNamed(string name)
     {
-        // P2-11: СправочникСсылка.X, ДокументСсылка.X и т.п.
-        // Возвращают RecordType с standard-properties (HasUnknownFields: true).
-        var platform = PlatformTypeFactory.ResolvePlatformType(name);
-        if (platform is not null) return platform;
+        // Шаблонные имена из справочника («СправочникСсылка.<Имя справочника>» и т.п.) —
+        // это плейсхолдеры, а не конкретные объекты. Не резолвим их в PlatformType:
+        // заодно это разрывает цикл PlatformTypeRegistry.Load → FromName →
+        // PlatformTypeFactory (фабрика читает реестр, а реестр ещё не загружен).
+        // В строках типов плейсхолдеры HTML-экранированы (&lt;Имя справочника&gt;),
+        // поэтому проверяем обе формы.
+        if (name.IndexOf('<') < 0 && name.IndexOf("&lt;", StringComparison.Ordinal) < 0)
+        {
+            // P2-11: СправочникСсылка.X, ДокументСсылка.X и т.п.
+            // Возвращают PlatformType со standard-properties (HasUnknownFields: true).
+            var platform = PlatformTypeFactory.ResolvePlatformType(name);
+            if (platform is not null) return platform;
+        }
 
         return name switch
         {

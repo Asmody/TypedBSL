@@ -5,6 +5,8 @@ using TypedBsl.Compiler.Compilation;
 using TypedBsl.Compiler.Compilation.Project;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class CrossModuleRecordsTests
 {
@@ -149,11 +151,11 @@ public class CrossModuleRecordsTests
         var ctx = MakeProject(new[]
         {
             ("A", """
-            Record Point(X: Число, Y: Число) Экспорт {
+            Record Point(X: Число, Y: Число) Экспорт
                 Функция Sum(): Число
                     Возврат this.X + this.Y;
                 КонецФункции
-            }
+            КонецРекорда
             """, Array.Empty<string>()),
             ("B", """
             #Использовать "A"
@@ -286,7 +288,7 @@ public class CrossModuleRecordsTests
         var ctx = MakeProject(new[]
         {
             ("B", """
-            Record A(X: Число) Экспорт {
+            Record A(X: Число) Экспорт
                 Функция WithRaise(): A
                     Возврат this;
                 КонецФункции
@@ -294,7 +296,7 @@ public class CrossModuleRecordsTests
                 Функция Value(): Число
                     Возврат this.X;
                 КонецФункции
-            }
+            КонецРекорда
 
             Функция Тест(): Число
                 A1 = Новый A(5);

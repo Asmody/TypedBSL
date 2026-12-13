@@ -5,6 +5,7 @@ using TypedBsl.Compiler.Compilation.Passes;
 using TypedBsl.Compiler.Compilation.Project;
 using TypedBsl.Compiler.Lowering;
 using TypedBsl.Compiler.Semantics.Platform;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Semantics.Query;
 
@@ -112,10 +113,23 @@ public sealed class TypeInfoProvider
                 && PlatformTypeFactory.ResolvePlatformType(pnt.QualifiedName) is { } resolved)
                 objType = resolved;
 
-            // User Record: генерим из FunctionType (имён параметров нет).
+            // User Record: имена параметров берём из MethodParamNames.
             if (objType is RecordType rt)
             {
                 var method = rt.GetMethod(m.Member);
+                if (method is not null)
+                {
+                    var paramNames = rt.GetMethodParamNames(m.Member);
+                    var parts = method.Parameters
+                        .Select((p, i) => $"{ParamName(paramNames, i)}: {p}");
+                    return $"{m.Member}({string.Join(", ", parts)}): {method.Return}";
+                }
+            }
+
+            // PlatformType: стандартный метод платформенного объекта.
+            if (objType is PlatformType platform)
+            {
+                var method = platform.GetMethod(m.Member);
                 if (method is not null)
                 {
                     var parts = method.Parameters
@@ -141,8 +155,6 @@ public sealed class TypeInfoProvider
         MapType => "Соответствие",
         StructType => "Структура",
         NamedType nt => nt.QualifiedName,
-        RecordType rt when rt.Name.Contains('.') =>
-            rt.Name[(rt.Name.IndexOf('.') + 1)..],  // "СправочникСсылка.X" → уже RecordType, не сюда
         _ => null,
     };
 
@@ -289,6 +301,21 @@ public sealed class TypeInfoProvider
                 var method = rt.GetMethod(m.Member);
                 if (method is not null)
                 {
+                    var paramNames = rt.GetMethodParamNames(m.Member);
+                    var ps = method.Parameters
+                        .Select((p, i) => new SignatureParameterInfo(
+                            ParamName(paramNames, i), p.ToString(), false, null))
+                        .ToList();
+                    var sig = BuildRecordSignature(m.Member, method, paramNames);
+                    return new SignatureHelpData(sig, ps, ClampActive(activeParam, ps.Count));
+                }
+            }
+
+            if (objType is PlatformType platform)
+            {
+                var method = platform.GetMethod(m.Member);
+                if (method is not null)
+                {
                     var ps = method.Parameters
                         .Select((p, i) => new SignatureParameterInfo(
                             $"a{i}", p.ToString(), false, null))
@@ -331,10 +358,14 @@ public sealed class TypeInfoProvider
     private static int ClampActive(int active, int total)
         => total == 0 ? 0 : Math.Min(active, total - 1);
 
-    private static string BuildRecordSignature(string name, FunctionType ft)
+    private static string BuildRecordSignature(
+        string name, FunctionType ft, IReadOnlyList<string>? paramNames = null)
     {
         var parts = ft.Parameters
-            .Select((p, i) => $"a{i}: {p}");
+            .Select((p, i) => $"{ParamName(paramNames, i)}: {p}");
         return $"{name}({string.Join(", ", parts)}): {ft.Return}";
     }
+
+    private static string ParamName(IReadOnlyList<string>? names, int i)
+        => names is not null && i < names.Count ? names[i] : $"a{i}";
 }

@@ -1,3 +1,4 @@
+﻿using TypedBsl.Compiler.Semantics.Analysis;
 namespace TypedBsl.Compiler;
 
 public sealed record ParseError(int Line, int Column, string Message)

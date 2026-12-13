@@ -1,4 +1,5 @@
 ﻿using TypedBsl.Compiler.Ast;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 namespace TypedBsl.Compiler.Compilation.Project;
 
@@ -22,9 +23,6 @@ namespace TypedBsl.Compiler.Compilation.Project;
 /// </summary>
 public static class RuntimeModuleGenerator
 {
-    public const string ServerRuntimeName = "__typedbsl_runtime_server";
-    public const string ClientRuntimeName = "__typedbsl_runtime_client";
-
     public static IReadOnlyList<RuntimeModuleAst> Generate(
         IReadOnlyList<ModuleInfo> modules,
         IReadOnlyDictionary<string, ModuleAst> finalAsts)
@@ -46,13 +44,13 @@ public static class RuntimeModuleGenerator
         var result = new List<RuntimeModuleAst>();
         if (serverLambdas.Count > 0)
         {
-            var ast = BuildDispatcherAst(ServerRuntimeName, MethodContext.Server, serverLambdas);
-            result.Add(new RuntimeModuleAst(ServerRuntimeName, ModuleKind.ServerCommon, ast));
+            var ast = BuildDispatcherAst(GeneratedNames.ServerRuntimeModuleName, MethodContext.Server, serverLambdas);
+            result.Add(new RuntimeModuleAst(GeneratedNames.ServerRuntimeModuleName, ModuleKind.ServerCommon, ast));
         }
         if (clientLambdas.Count > 0)
         {
-            var ast = BuildDispatcherAst(ClientRuntimeName, MethodContext.Client, clientLambdas);
-            result.Add(new RuntimeModuleAst(ClientRuntimeName, ModuleKind.ClientCommon, ast));
+            var ast = BuildDispatcherAst(GeneratedNames.ClientRuntimeModuleName, MethodContext.Client, clientLambdas);
+            result.Add(new RuntimeModuleAst(GeneratedNames.ClientRuntimeModuleName, ModuleKind.ClientCommon, ast));
         }
         return result;
     }
@@ -67,7 +65,7 @@ public static class RuntimeModuleGenerator
 
     private static IEnumerable<LambdaSig> ExtractLambdas(string moduleName, ModuleAst ast)
     {
-        var prefix = $"__typedbsl_lambda_{moduleName}__";
+        var prefix = GeneratedNames.LambdaModulePrefix(moduleName);
         foreach (var f in ast.Declarations)
         {
             if (!f.IsFunction) continue;
@@ -77,8 +75,8 @@ public static class RuntimeModuleGenerator
             int captures = 0, args = 0;
             foreach (var p in f.Params)
             {
-                if (p.Name.StartsWith("__cap_", StringComparison.Ordinal)) captures++;
-                else if (p.Name.StartsWith("__a_", StringComparison.Ordinal)) args++;
+                if (p.Name.StartsWith(GeneratedNames.CaptureParamPrefix, StringComparison.Ordinal)) captures++;
+                else if (p.Name.StartsWith(GeneratedNames.ArgParamPrefix, StringComparison.Ordinal)) args++;
             }
 
             yield return new LambdaSig(moduleName, f.Name, captures, args);
@@ -91,7 +89,7 @@ public static class RuntimeModuleGenerator
         string moduleName, MethodContext ctx, IReadOnlyList<LambdaSig> lambdas)
     {
         var span = SourceSpan.None;
-        var lambdaVar = new IdentifierExprAst(span, "__lambda");
+        var lambdaVar = new IdentifierExprAst(span, GeneratedNames.LambdaVariable);
         var modVar = new IdentifierExprAst(span, "__mod");
 
         var groups = lambdas
@@ -120,15 +118,15 @@ public static class RuntimeModuleGenerator
 
         var dispatcherParams = new List<ParamAst>
         {
-            new(span, "__lambda", null, null, ByVal: false),
+            new(span, GeneratedNames.LambdaVariable, null, null, ByVal: false),
         };
         for (int i = 0; i < 5; i++)
-            dispatcherParams.Add(new ParamAst(span, $"__a_{i}", null,
+            dispatcherParams.Add(new ParamAst(span, $"{GeneratedNames.ArgParamPrefix}{i}", null,
                 new LiteralExprAst(span, null, LiteralKind.Undefined), ByVal: false));
 
         var dispatcher = new FuncDeclAst(
             span,
-            "__typedbsl_invoke",
+            GeneratedNames.Invoke,
             dispatcherParams,
             Array.Empty<VarDeclAst>(),
             ReturnType: null,
@@ -218,7 +216,7 @@ public static class RuntimeModuleGenerator
         for (int i = 0; i < sig.CaptureCount; i++)
             callArgs.Add(new MemberAccessExprAst(span, lambdaVar, $"Cap{i}"));
         for (int i = 0; i < sig.ArgCount; i++)
-            callArgs.Add(new IdentifierExprAst(span, $"__a_{i}"));
+            callArgs.Add(new IdentifierExprAst(span, $"{GeneratedNames.ArgParamPrefix}{i}"));
 
         var call = new CallExprAst(span,
             new MemberAccessExprAst(span,

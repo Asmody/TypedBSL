@@ -1,6 +1,8 @@
 ﻿using System.Reflection.Metadata;
 using TypedBsl.LanguageServer;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class MetadataLoaderTests
 {

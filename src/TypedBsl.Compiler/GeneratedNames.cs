@@ -1,0 +1,97 @@
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler;
+
+/// <summary>
+/// Единый источник имён, которые компилятор генерирует в выходном BSL-коде.
+///
+/// Раньше эти строковые литералы были размазаны по кодогенератору, lowering-проходам
+/// и семантике; смена префикса требовала синхронной правки десятка файлов и легко
+/// приводила к рассинхрону (например, runtime-диспетчер искал лямбды по одному
+/// префиксу, а materializer генерировал их по другому). Теперь «магические» имена
+/// живут здесь, а остальной код ссылается на константы и фабричные методы.
+///
+/// Префикс <c>__typedbsl_</c> — reserved-пространство компилятора: имена BSL не
+/// могут начинаться с двух подчёркиваний, поэтому коллизия с пользовательским
+/// кодом исключена.
+/// </summary>
+public static class GeneratedNames
+{
+    /// <summary>Общий префикс всех генерируемых имён компилятора.</summary>
+    public const string Prefix = "__typedbsl_";
+
+    // ── runtime-модули-диспетчеры ──────────────────────────────────────────
+
+    /// <summary>Префикс имён runtime-модулей: <c>__typedbsl_runtime_server</c> и т.д.</summary>
+    public const string RuntimeModulePrefix = "__typedbsl_runtime_";
+
+    /// <summary>Имя серверного runtime-модуля-диспетчера.</summary>
+    public const string ServerRuntimeModuleName = "__typedbsl_runtime_server";
+
+    /// <summary>Имя клиентского runtime-модуля-диспетчера.</summary>
+    public const string ClientRuntimeModuleName = "__typedbsl_runtime_client";
+
+    // ── диспетчер лямбд ────────────────────────────────────────────────────
+
+    /// <summary>Базовое имя функции-диспетчера лямбд (без контекстного суффикса).</summary>
+    public const string Invoke = "__typedbsl_invoke";
+
+    // ── лямбды ─────────────────────────────────────────────────────────────
+
+    public const string LambdaPrefix = "__typedbsl_lambda_";
+    public const string MakeLambdaPrefix = "__typedbsl_make_lambda_";
+
+    // ── records ────────────────────────────────────────────────────────────
+
+    public const string RecordPrefix = "__typedbsl_record_";
+
+    /// <summary>Ключ структуры record'а, хранящий qualified-имя типа.</summary>
+    public const string TypeMarker = "__typedbsl_type";
+
+    // ── специализации дефункционализатора ──────────────────────────────────
+
+    public const string SpecPrefix = "__typedbsl_spec_";
+
+    // ── inline-коллекции ───────────────────────────────────────────────────
+
+    public const string ArrayPrefix = "__typedbsl_array_";
+    public const string Append = "__typedbsl_append";
+    public const string StructSet = "__typedbsl_struct_set";
+
+    // ── helpers ЭтоТипЗнч / ИмяТипа ────────────────────────────────────────
+
+    public const string EtoTipZnch = "__typedbsl_eto_tip_znch";
+    public const string ImyaTipa = "__typedbsl_imya_tipa";
+
+    // ── ABI лямбд (контракт между materializer'ом и runtime-диспетчером) ──
+
+    /// <summary>Префикс параметров-захватов: <c>__cap_0</c>, ...</summary>
+    public const string CaptureParamPrefix = "__cap_";
+
+    /// <summary>Префикс параметров-аргументов: <c>__a_0</c>, ...</summary>
+    public const string ArgParamPrefix = "__a_";
+
+    /// <summary>Имя локальной переменной лямбды в диспетчере.</summary>
+    public const string LambdaVariable = "__lambda";
+
+    // ── фабрики составных имён ─────────────────────────────────────────────
+
+    /// <summary><c>__typedbsl_map_0</c>, <c>__typedbsl_filter_1</c>, ...</summary>
+    public static string HoFHelperName(string intrinsicKind, int counter)
+        => $"{Prefix}{intrinsicKind}_{counter}";
+
+    /// <summary><c>__typedbsl_map_rt_0</c>, ...</summary>
+    public static string RuntimeHoFHelperName(string intrinsicKind, int counter)
+        => $"{Prefix}{intrinsicKind}_rt_{counter}";
+
+    /// <summary><c>__typedbsl_record_Point</c> (+ контекстный суффикс).</summary>
+    public static string RecordHelperName(string recordName, string contextSuffix)
+        => $"{RecordPrefix}{recordName}{contextSuffix}";
+
+    /// <summary><c>__typedbsl_record_Point_Sum</c> — helper метода record'а.</summary>
+    public static string RecordMethodHelperName(string recordName, string methodName)
+        => $"{RecordPrefix}{recordName}_{methodName}";
+
+    /// <summary>Префикс body-функций лямбд одного модуля в runtime-режиме.</summary>
+    public static string LambdaModulePrefix(string moduleName)
+        => $"{LambdaPrefix}{moduleName}__";
+}

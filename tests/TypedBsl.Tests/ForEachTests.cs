@@ -7,6 +7,8 @@ using TypedBsl.Compiler.Compilation.Passes;
 using TypedBsl.Compiler.Lowering;
 using TypedBsl.Compiler.Semantics;
 using Xunit;
+using TypedBsl.Compiler.Semantics.Types;
+using TypedBsl.Compiler.Semantics.Analysis;
 
 public class ForEachTests
 {

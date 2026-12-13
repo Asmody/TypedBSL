@@ -1,4 +1,5 @@
-﻿namespace TypedBsl.Compiler.Compilation.Project;
+﻿using TypedBsl.Compiler.Semantics.Analysis;
+namespace TypedBsl.Compiler.Compilation.Project;
 
 /// <summary>
 /// Готовый BSL-код одного модуля.

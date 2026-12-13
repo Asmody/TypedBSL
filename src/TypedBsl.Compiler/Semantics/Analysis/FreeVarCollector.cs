@@ -1,6 +1,6 @@
 ﻿using TypedBsl.Compiler.Ast;
 
-namespace TypedBsl.Compiler.Semantics;
+namespace TypedBsl.Compiler.Semantics.Analysis;
 
 /// <summary>
 /// Единый обходчик для сбора свободных переменных лямбды.
@@ -223,7 +223,7 @@ public static class FreeVarCollector
             case MemberAccessExprAst m:
                 // Cross-module helper: Модуль.__typedbsl_xxx — Модуль не переменная.
                 if (m.Target is IdentifierExprAst
-                    && m.Member.StartsWith("__typedbsl_", StringComparison.Ordinal))
+                    && m.Member.StartsWith(GeneratedNames.Prefix, StringComparison.Ordinal))
                     break;
                 WalkExpr(m.Target, bound, result, seen);
                 break;
