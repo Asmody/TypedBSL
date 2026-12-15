@@ -738,7 +738,7 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
                 ? (object)(sign * d) : text;
             return new LiteralExprAst(span, value, LiteralKind.Number);
         }
-        if (context.@string() is { } s) return new LiteralExprAst(span, s.GetText(), LiteralKind.String);
+        if (context.@string() is { } s) return new LiteralExprAst(span, SourceText(s), LiteralKind.String);
         if (context.TRUE() is not null) return new LiteralExprAst(span, true, LiteralKind.Boolean);
         if (context.FALSE() is not null) return new LiteralExprAst(span, false, LiteralKind.Boolean);
         if (context.UNDEFINED() is not null) return new LiteralExprAst(span, null, LiteralKind.Undefined);
@@ -1048,6 +1048,21 @@ public sealed class AstBuilder : BSLParserBaseVisitor<AstNode?>
             if (c.NOT_EQUAL() is not null) return BinaryOp.Neq;
         }
         throw new InvalidOperationException($"Unmapped operation: {op.GetText()}");
+    }
+
+    /// <summary>
+    /// Исходный текст правила из входного потока, включая пробелы и переводы
+    /// строк между токенами. GetText() склеивает токены без них, что портит
+    /// многострочные строковые литералы (STRINGSTART/STRINGPART/STRINGTAIL).
+    /// </summary>
+    private static string SourceText(ParserRuleContext ctx)
+    {
+        var start = ctx.Start;
+        var stop = ctx.Stop;
+        if (start?.InputStream is { } input && stop is not null &&
+            start.StartIndex >= 0 && stop.StopIndex >= start.StartIndex)
+            return input.GetText(Antlr4.Runtime.Misc.Interval.Of(start.StartIndex, stop.StopIndex));
+        return ctx.GetText();
     }
 
     private static SourceSpan SpanOf(ParserRuleContext ctx)

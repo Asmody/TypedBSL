@@ -103,4 +103,14 @@ public class AstBuilderTests
         Assert.Empty(p.Params);
         Assert.False(p.IsFunction);
     }
+
+    [Fact]
+    public void Builds_Multiline_String_Preserving_Line_Breaks()
+    {
+        var ast = Build("Ф = \"\n|Первая\n|\tВторая\";");
+        var assign = Assert.IsType<AssignmentStmtAst>(Assert.Single(ast.TopLevelStatements.Statements));
+        var lit = Assert.IsType<LiteralExprAst>(assign.Value);
+        Assert.Equal(LiteralKind.String, lit.Kind);
+        Assert.Equal("\"\n|Первая\n|\tВторая\"", lit.Value);
+    }
 }
