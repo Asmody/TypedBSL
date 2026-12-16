@@ -978,4 +978,27 @@ public class BslCodeGeneratorTests
         Assert.DoesNotContain("__typedbsl_map_rt", r.Code);
         Assert.DoesNotContain("__typedbsl_invoke", r.Code);
     }
+
+    [Fact]
+    public void Multiline_String_Preserves_Line_Breaks()
+    {
+        var source = "Запрос.Текст = \"\n" +
+                     "|ВЫБРАТЬ ПЕРВЫЕ 1\n" +
+                     "|\tПользователи.Ссылка КАК Ссылка\n" +
+                     "|ИЗ\n" +
+                     "|\tСправочник.Пользователи КАК Пользователи\n" +
+                     "|ГДЕ\n" +
+                     "|\tПользователи.Код = &Код\";";
+        var r = Generate(source);
+        Assert.True(r.Success, string.Join("; ", r.Diagnostics));
+        Assert.Contains(
+            "\"\n" +
+            "|ВЫБРАТЬ ПЕРВЫЕ 1\n" +
+            "|\tПользователи.Ссылка КАК Ссылка\n" +
+            "|ИЗ\n" +
+            "|\tСправочник.Пользователи КАК Пользователи\n" +
+            "|ГДЕ\n" +
+            "|\tПользователи.Код = &Код\"",
+            r.Code);
+    }
 }
